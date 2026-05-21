@@ -12,3 +12,6 @@ compose.test.yml
 stabledracor/__pycache__/
 build/
 src/stabledracor.egg-info/
+.mcp.json
+CLAUDE.md
+MODERNIZATION.md
