@@ -6,12 +6,13 @@
 import/*.xml
 export/*.xml
 import/broken_file.txt
-src/stabledracor/__pycache__/
+**/__pycache__/
 .compose.fullstack.empty.yml.swp
 compose.test.yml
-stabledracor/__pycache__/
 build/
-src/stabledracor.egg-info/
+src/*.egg-info/
+.venv*/
+.pytest_cache/
 .mcp.json
 CLAUDE.md
 MODERNIZATION.md

@@ -304,8 +304,12 @@ there are changes necessary that can't be included in DraCor but want to be pers
 """
 
 
-class StableDraCor:
-    """Stable Local DraCor instance
+class DraCorSnap:
+    """A local DraCor stack — a snapshottable instance.
+
+    Manage a containerised DraCor stack (api + frontend + metrics + fuseki),
+    load corpora into it, and bake the result into a published Docker image
+    that can be restored elsewhere.
     """
 
     # URLs of external DraCor APIs
@@ -389,7 +393,7 @@ class StableDraCor:
             logging.debug("Using default password: ''.")
             self.__password = ""
 
-        logging.info(f"Initialized new StableDraCor instance: '{self.__name}' (ID: {self.__id}).")
+        logging.info(f"Initialized new DraCorSnap instance: '{self.__name}' (ID: {self.__id}).")
 
         if self.__test_api_connection() is True:
             logging.info(f"Local DraCor API is available at {self.__api_base_url}.")
@@ -772,7 +776,7 @@ class StableDraCor:
         """
 
         Args:
-            image: ID of a StableDraCor docker image
+            image: ID of a DraCorSnap docker image
 
         Returns:
             dict: Manifest describing DraCor system

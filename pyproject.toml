@@ -6,16 +6,56 @@ requires = [
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stabledracor"
-version = "0.1.0"
-description = "Python package to simplify setting up a local DraCor system using Docker"
+name = "dracor-snap"
+version = "0.2.0.dev0"
+description = "Manage a local DraCor stack from published Docker images — library + CLI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {file = "LICENSE.txt"}
 authors = [
     {name = "Ingo Börner", email = "ingo.boerner@uni-potsdam.de"},
 ]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Text Processing :: Linguistic",
+]
 dependencies = [
     "requests>=2.31.0",
-    "PyYAML>=6.0"
+    "PyYAML>=6.0",
+    "click>=8.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7",
+    "pytest-mock>=3.10",
+    "responses>=0.23",
+]
+
+[project.scripts]
+dracor-snap = "dracor_snap.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ingoboerner/stable-dracor"
+Repository = "https://github.com/ingoboerner/stable-dracor"
+Issues = "https://github.com/ingoboerner/stable-dracor/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+dracor_snap = ["profiles/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: tests that require a running DraCor stack",
 ]
