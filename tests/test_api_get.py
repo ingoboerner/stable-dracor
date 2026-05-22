@@ -1,12 +1,10 @@
 """Characterize the module-level api_get helper.
 
-The current implementation uses ``assert r.status_code == 200`` which means
-non-200 responses raise AssertionError. This test captures that behaviour as
-``xfail(strict=False)`` so a future fix to ``raise_for_status`` simply makes
-the test pass without churning the suite.
+A non-2xx GET raises ``requests.HTTPError`` via ``response.raise_for_status()``.
 """
 
 import pytest
+import requests
 import responses
 
 from dracor_snap.client import api_get
@@ -41,17 +39,12 @@ def test_api_get_returns_tei_as_utf8_bytes() -> None:
 
 @responses.activate
 def test_api_get_raises_on_non_200() -> None:
-    """Current behaviour: assert-based, raises AssertionError on 4xx/5xx.
-
-    Phase 4 will replace this with response.raise_for_status() yielding
-    requests.HTTPError. At that point this test should be updated to expect
-    HTTPError instead — keeping it as AssertionError to lock current behaviour.
-    """
+    """A 4xx/5xx response raises requests.HTTPError (via raise_for_status)."""
     responses.add(
         method="GET",
         url="https://dracor.org/api/v1/info",
         json={"error": "boom"},
         status=500,
     )
-    with pytest.raises(AssertionError):
+    with pytest.raises(requests.HTTPError):
         api_get()

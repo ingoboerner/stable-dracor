@@ -127,15 +127,22 @@ def status() -> None:
 
 
 @main.command()
-def down() -> None:
-    """Stop the running DraCor stack."""
+@click.option("--volumes", is_flag=True,
+              help="Also remove the stack's data volumes (full reset, `docker compose down -v`).")
+def down(volumes: bool) -> None:
+    """Stop the running DraCor stack.
+
+    With --volumes, removes the containers and their data volumes (a full
+    reset). Without it, just stops the containers so they can be restarted.
+    """
     from dracor_snap import DraCorSnap
 
     client = DraCorSnap()
-    if client.stop():
-        click.echo("stack stopped")
+    if client.down(volumes=volumes):
+        click.echo("stack stopped and data volumes removed" if volumes else "stack stopped")
     else:
-        click.echo("no running DraCor stack found")
+        click.echo("could not tear the stack down" if volumes
+                   else "no running DraCor stack found")
 
 
 # ---------------------------------------------------------------------

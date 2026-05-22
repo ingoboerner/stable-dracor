@@ -145,6 +145,12 @@ def test_bake_help_lists_options(runner: CliRunner) -> None:
         assert opt in result.output
 
 
+def test_down_help_mentions_volumes(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["down", "--help"])
+    assert result.exit_code == 0
+    assert "--volumes" in result.output
+
+
 def test_restore_help_lists_options(runner: CliRunner) -> None:
     result = runner.invoke(main, ["restore", "--help"])
     assert result.exit_code == 0

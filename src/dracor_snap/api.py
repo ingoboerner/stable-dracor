@@ -9,9 +9,9 @@ Two surfaces:
   + auth + major version on construction; `DraCorSnap` uses one
   internally.
 
-Phase 4 will replace the legacy `assert r.status_code == 200` pattern
-with `response.raise_for_status()` (see test_api_get.py). Keeping that
-behaviour here for now so the existing call sites continue to work.
+A non-2xx GET raises `requests.HTTPError` (via `response.raise_for_status()`).
+`DraCorSnap._api_get` translates that — and a plain connection failure — into
+a `ConnectionError`, which the API-readiness probes retry on.
 """
 
 from __future__ import annotations
@@ -77,9 +77,7 @@ def api_get(
     )
     logging.debug(f"Will send GET request to: {request_url}")
     r = requests.get(request_url)
-    assert r.status_code == 200, (
-        "Request was not successful. Server returned status code: " + str(r.status_code)
-    )
+    r.raise_for_status()
 
     if method == "tei":
         logging.debug("Requested TEI-XML, encoded in UTF-8.")

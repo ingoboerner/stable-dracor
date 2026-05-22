@@ -486,7 +486,7 @@ def load_corpus_from_api(
                 method="tei",
             )
             tei_text = tei.decode("utf-8") if isinstance(tei, bytes) else tei
-        except Exception as exc:  # noqa: BLE001 — api_get raises AssertionError on non-200
+        except (requests.RequestException, ValueError) as exc:  # api_get raises HTTPError on non-2xx
             logging.warning("Could not fetch play %s: %s", play, exc)
             errors.append(play)
             continue
