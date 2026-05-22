@@ -39,9 +39,13 @@ dev = [
     "pytest-mock>=3.10",
     "responses>=0.23",
 ]
+mcp = [
+    "fastmcp==2.11.3",
+]
 
 [project.scripts]
 dracor-snap = "dracor_snap.cli:main"
+dracor-snap-mcp = "dracor_snap.mcp:main"
 
 [project.urls]
 Homepage = "https://github.com/ingoboerner/stable-dracor"

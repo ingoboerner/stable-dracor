@@ -548,5 +548,69 @@ def restore(ctx: click.Context, source: str, profile_name: str | None,
     click.echo("  next:  dracor-snap list-corpora  |  dracor-snap status")
 
 
+# ---------------------------------------------------------------------
+# Diagnostics & discovery
+# ---------------------------------------------------------------------
+
+
+@main.command()
+def doctor() -> None:
+    """Diagnose the host's Docker environment.
+
+    Checks the Docker toolchain (CLI, daemon, compose, buildx) and the OS,
+    reporting what to fix. Exits non-zero if a critical check fails.
+    """
+    from dracor_snap.doctor import diagnose
+
+    report = diagnose()
+    for c in report["checks"]:
+        if c["ok"]:
+            mark = click.style(" ok  ", fg="green")
+        elif c["severity"] == "advisory":
+            mark = click.style("warn ", fg="yellow")
+        else:
+            mark = click.style("FAIL ", fg="red")
+        click.echo(f"  {mark} {c['name']:18} {c['detail']}")
+        if not c["ok"] and c["hint"]:
+            click.echo(f"          -> {c['hint']}")
+    click.echo("")
+    fg = "green" if report["ok"] else "red"
+    click.secho(f"  {report['summary']}", fg=fg)
+    if not report["ok"]:
+        raise click.exceptions.Exit(1)
+
+
+@main.command()
+@click.option("--status", default=None,
+              help="Filter by registry status (e.g. published / draft / proposed).")
+def registry(status: str | None) -> None:
+    """List corpora in the public DraCor corpus registry.
+
+    The catalogue of which corpora exist — independent of any running stack.
+    Each row shows the registry name (use it with `load`) and the GitHub repo
+    name (use it with `load-from-repo`); the two often differ.
+    """
+    from dracor_snap.registry import CorpusRegistry
+
+    reg = CorpusRegistry()
+    try:
+        reg.fetch()
+    except Exception as e:  # noqa: BLE001
+        raise click.ClickException(f"could not fetch the DraCor registry: {e}")
+
+    entries = reg.by_status(status) if status else list(reg)
+    if not entries:
+        suffix = f" with status {status!r}" if status else ""
+        click.echo(f"no corpora{suffix}")
+        return
+    click.echo(f"  {'name':14} {'repo':24} {'status':11} title")
+    for e in entries:
+        try:
+            repo = e.repo_name
+        except ValueError:
+            repo = "?"
+        click.echo(f"  {e.name:14} {repo:24} {e.status:11} {e.title}")
+
+
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())

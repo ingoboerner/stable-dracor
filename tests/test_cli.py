@@ -175,3 +175,69 @@ def test_restore_errors_on_unresolvable_source(
     result = runner.invoke(main, ["restore", "no/such:image"])
     assert result.exit_code != 0
     assert "neither a manifest file nor a labelled" in result.output
+
+
+def test_help_lists_doctor_and_registry(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["--help"])
+    assert result.exit_code == 0
+    assert "doctor" in result.output and "registry" in result.output
+
+
+def test_doctor_reports_checks(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dracor_snap.doctor as doctor
+
+    monkeypatch.setattr(doctor, "diagnose", lambda: {
+        "ok": True, "summary": "all checks passed",
+        "checks": [{"name": "docker-cli", "ok": True, "severity": "critical",
+                    "detail": "Docker version 27", "hint": ""}],
+    })
+    result = runner.invoke(main, ["doctor"])
+    assert result.exit_code == 0
+    assert "docker-cli" in result.output
+    assert "all checks passed" in result.output
+
+
+def test_doctor_exits_nonzero_on_critical_failure(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dracor_snap.doctor as doctor
+
+    monkeypatch.setattr(doctor, "diagnose", lambda: {
+        "ok": False, "summary": "not ready — failed: docker-daemon",
+        "checks": [{"name": "docker-daemon", "ok": False, "severity": "critical",
+                    "detail": "daemon unreachable", "hint": "start Docker Desktop"}],
+    })
+    result = runner.invoke(main, ["doctor"])
+    assert result.exit_code != 0
+    assert "start Docker Desktop" in result.output
+
+
+def test_registry_lists_corpora(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dracor_snap.registry as registry_mod
+    from dracor_snap.registry import CorpusRegistryEntry
+
+    entries = [
+        CorpusRegistryEntry(
+            name="bash", title="Bashkir Drama Corpus",
+            repository="https://github.com/dracor-org/bashdracor",
+            status="published"),
+    ]
+
+    class FakeRegistry:
+        def __init__(self, *a, **k):
+            self.entries: list = []
+
+        def fetch(self):
+            self.entries = entries
+
+        def __iter__(self):
+            return iter(self.entries)
+
+        def by_status(self, status):
+            return [e for e in self.entries if e.status == status]
+
+    monkeypatch.setattr(registry_mod, "CorpusRegistry", FakeRegistry)
+    result = runner.invoke(main, ["registry"])
+    assert result.exit_code == 0
+    # both names shown — registry name and the (different) GitHub repo name
+    assert "bash" in result.output and "bashdracor" in result.output

@@ -38,6 +38,20 @@ def test_project_name() -> None:
     assert compose.project_name("my-stack") == "my-stack"
 
 
+def test_project_name_sanitises_invalid_names() -> None:
+    """Docker Compose rejects spaces / uppercase — names are sanitised.
+
+    A manifest's `system.name` (a human display name) is reused as the
+    restored stack's project name; "dracor-snap snapshot" must not break
+    `compose up`.
+    """
+    assert compose.project_name("dracor-snap snapshot") == "dracor-snap-snapshot"
+    assert compose.project_name("My Stack!") == "my-stack"
+    assert compose.project_name("  ") == "dracor-snap"
+    # already-valid names pass through unchanged (deterministic)
+    assert compose.project_name("stack_2") == "stack_2"
+
+
 # --- list_containers -------------------------------------------------------
 
 

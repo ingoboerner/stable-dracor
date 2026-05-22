@@ -14,6 +14,7 @@ Requires Python ≥ 3.11 and Docker Desktop or equivalent.
 ```sh
 pip install -e .                # from a clone, until released on PyPI
 pip install -e ".[dev]"         # with test dependencies
+pip install -e ".[mcp]"         # with the dracor-ops MCP server
 ```
 
 ## Library use
@@ -47,6 +48,12 @@ Frontend: <http://localhost:8088>
 
 ```sh
 dracor-snap --help
+
+# is the host ready? (Docker CLI / daemon / compose / buildx)
+dracor-snap doctor
+
+# which DraCor corpora exist? (the public registry — name vs GitHub repo)
+dracor-snap registry
 
 # stack lifecycle
 dracor-snap profiles list                       # show shipped stack profiles
@@ -86,6 +93,41 @@ Upstream DraCor releases evolve over time (api 1.0 → 1.3, frontend 2.1 → 2.6
 image versions known to work together. List them with
 `dracor-snap profiles list`. Use a specific profile with `dracor-snap up
 --profile api-1.3`, or bring your own with `--compose-file ./my.yml`.
+
+## MCP server — `dracor-ops`
+
+`dracor-snap` ships an optional [MCP](https://modelcontextprotocol.io) server,
+`dracor-ops`, so an LLM agent can operate local DraCor stacks. It is a thin
+wrapper over the `DraCorSnap` library — symmetric with the CLI — and owns only
+what the DraCor HTTP API itself cannot do: Docker lifecycle, the client-side
+corpus loaders, and the bake ↔ restore round-trip. (Corpus/play *reads* belong
+to a DraCor API MCP pointed at the stack, or to `dracor-kg`.)
+
+Install the extra and register the `dracor-snap-mcp` console entry point with
+your MCP host:
+
+```sh
+pip install -e ".[mcp]"
+```
+
+```json
+{
+  "mcpServers": {
+    "dracor-ops": {
+      "command": "/path/to/.venv/bin/dracor-snap-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+Eleven tools: `start_stack`, `stop_stack`, `stack_status`, `load_corpus`
+(method `native`/`repo`/`api`/`dir`), `bake` + `bake_status` (bake runs as a
+background job — poll it), `restore`, `inspect_image`, `get_manifest`,
+`diagnose` (Docker-environment health check) and `list_dracor_corpora` (the
+public corpus registry). `start_stack` returns a stack handle
+`{name, port_offset, api_url}`; later tools accept it, or fall back to the
+most-recently started stack.
 
 ## Development
 

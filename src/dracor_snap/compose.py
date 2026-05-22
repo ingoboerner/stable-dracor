@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -41,8 +42,19 @@ _SERVICE_IMAGES_LEGACY = {
 
 
 def project_name(name: str | None) -> str:
-    """The docker-compose project name for a stack (the ``-p`` value)."""
-    return name or "dracor-snap"
+    """The docker-compose project name for a stack (the ``-p`` value).
+
+    Docker Compose only accepts project names matching ``[a-z0-9][a-z0-9_-]*``
+    — lowercase, no spaces. Any name is sanitised to that shape, so a human
+    display name (e.g. a manifest's ``system.name`` like "dracor-snap
+    snapshot", which restore reuses) still yields a valid ``-p`` value rather
+    than failing ``compose up``. Sanitisation is deterministic, so detection
+    and teardown resolve to the same project as the original ``up``.
+    """
+    if not name:
+        return "dracor-snap"
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")
+    return slug or "dracor-snap"
 
 
 # ---------------------------------------------------------------------------
