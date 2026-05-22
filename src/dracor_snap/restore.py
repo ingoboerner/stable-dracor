@@ -111,7 +111,11 @@ def _select_profile_name(manifest: dict, registry: ProfileRegistry) -> str:
     if not available:
         raise RestoreError("no stack profiles are bundled — pass --compose-file")
 
-    base_image = (manifest.get("services", {}).get("api") or {}).get("base-image")
+    # A baked image's manifest records the upstream image as `base-image`; a
+    # live manifest (from get_manifest()) records only `image` — which, before
+    # a bake, *is* the upstream image. Either pins the right profile.
+    api = manifest.get("services", {}).get("api") or {}
+    base_image = api.get("base-image") or api.get("image")
     if base_image:
         for name in available:
             try:

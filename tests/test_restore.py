@@ -301,6 +301,13 @@ def test_select_profile_name_falls_back_to_latest() -> None:
     assert _select_profile_name(manifest, restore.ProfileRegistry()) == "latest"
 
 
+def test_select_profile_name_uses_image_when_no_base_image() -> None:
+    # A live (un-baked) manifest records only `image` — it is the upstream image.
+    manifest = {"services": {"api": {"image": "dracor/api:1.3.0"}}}
+    name = _select_profile_name(manifest, restore.ProfileRegistry())
+    assert restore.ProfileRegistry().load(name)["services"]["api"]["image"] == "dracor/api:1.3.0"
+
+
 def test_resolve_compose_honours_an_explicit_file(tmp_path) -> None:
     compose = tmp_path / "my-compose.yml"
     compose.write_text("services: {}\n", encoding="utf-8")
