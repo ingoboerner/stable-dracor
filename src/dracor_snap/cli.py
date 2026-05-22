@@ -360,12 +360,12 @@ def inspect(image: str) -> None:
     Pure metadata read — no running stack required.
     """
     from dracor_snap.images import get_labels_from_docker_image
-    from dracor_snap.manifest import labels_to_manifest
+    from dracor_snap.manifest import manifest_from_labels
 
     labels = get_labels_from_docker_image(image)
     if not labels:
         raise click.ClickException(f"no labels found on image {image!r} (does it exist locally?)")
-    manifest = labels_to_manifest(labels)
+    manifest = manifest_from_labels(labels)
     click.echo(json.dumps(manifest, indent=2))
 
 

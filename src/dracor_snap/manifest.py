@@ -2,35 +2,55 @@
 
 A *manifest* is a nested dict describing a DraCor system (version, system
 metadata, services, corpora + sources). When a snapshot is baked into a
-Docker image, the manifest is flattened into a set of `org.dracor.*` label
-key/value pairs; reading the labels back reconstructs the manifest.
+Docker image the manifest is carried in its labels, all under the
+``org.dracor.manifest`` namespace (MODERNIZATION.md §4):
 
-Two pure transformations live here:
+- ``org.dracor.manifest`` — the whole manifest, JSON-encoded, in one label.
+  The round-trippable source of truth.
+- ``org.dracor.manifest.*`` — selected fields flattened into indexed labels,
+  for at-a-glance ``docker inspect`` reading and ``docker images --filter``.
 
-- :func:`labels_to_manifest` — flat label dict -> manifest dict
-- :func:`manifest_to_labels` — manifest dict -> flat label dict
+Pure transformations:
 
-Plus a small helper :func:`format_labels_for_docker_commit` that turns
-the flat dict into the `LABEL key="value" ...` string accepted by
-`docker commit -c`.
+- :func:`manifest_from_labels` — image labels -> manifest dict (read-back
+  entry point: prefers the JSON label, falls back to the indexed labels)
+- :func:`labels_to_manifest` — indexed label dict -> manifest dict
+- :func:`manifest_to_labels` — manifest dict -> indexed label dict
+- :func:`format_labels_for_docker_commit` — indexed dict -> ``LABEL …`` string
 
-**Label namespace.** Phase 1–2 retain the legacy ``org.dracor.stable-dracor.*``
-namespace for full read/write compatibility with images baked by the
-previous codebase. The MODERNIZATION.md plan migrates writes to
-``org.dracor.manifest.*`` in a later phase; reads will tolerate both.
+The legacy ``org.dracor.stable-dracor.*`` namespace is **not** supported —
+dracor-snap defines this format and only emits/reads ``org.dracor.manifest``.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-LABEL_PREFIX = "org.dracor.stable-dracor"
+#: Namespace for all manifest labels.
+LABEL_PREFIX = "org.dracor.manifest"
+
+#: The single label carrying the whole manifest as JSON.
+JSON_MANIFEST_LABEL = "org.dracor.manifest"
+
+
+def manifest_from_labels(labels: dict[str, str]) -> dict[str, Any]:
+    """Reconstruct a manifest from a Docker image's labels.
+
+    Prefers the JSON-encoded ``org.dracor.manifest`` label; falls back to
+    parsing the indexed ``org.dracor.manifest.*`` labels.
+    """
+    raw = labels.get(JSON_MANIFEST_LABEL)
+    if raw:
+        return json.loads(raw)
+    return labels_to_manifest(labels)
 
 
 def labels_to_manifest(labels: dict[str, str]) -> dict[str, Any]:
-    """Convert flat ``org.dracor.stable-dracor.*`` labels back to a manifest dict.
+    """Convert indexed ``org.dracor.manifest.*`` labels back to a manifest dict.
 
-    Pure function — no I/O, no dependencies on a DraCorSnap instance.
+    Pure function. Prefer :func:`manifest_from_labels` as the entry point —
+    it uses the JSON label when present, which is lossless.
     """
     label_list = list(labels.keys())
     manifest: dict[str, Any] = {"system": {}, "services": {}, "corpora": {}}
@@ -95,7 +115,7 @@ def manifest_to_labels(
     this_image: str | None = None,
     base_image: str | None = None,
 ) -> dict[str, str]:
-    """Flatten a manifest dict into ``org.dracor.stable-dracor.*`` label key/value pairs.
+    """Flatten a manifest dict into indexed ``org.dracor.manifest.*`` label pairs.
 
     Args:
         manifest: The manifest dict (as produced by ``DraCorSnap.get_manifest``).

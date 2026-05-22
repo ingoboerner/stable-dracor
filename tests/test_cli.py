@@ -86,14 +86,40 @@ def test_load_from_dir_rejects_missing_path(runner: CliRunner) -> None:
     assert result.exit_code != 0
 
 
-def test_inspect_prints_manifest(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inspect_prints_manifest_from_json_label(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import dracor_snap.images as images
+
+    manifest = {
+        "version": "v1",
+        "system": {"id": "abc-123"},
+        "services": {},
+        "corpora": {"ger": {"corpusname": "ger"}},
+    }
+    monkeypatch.setattr(
+        images,
+        "get_labels_from_docker_image",
+        lambda _img: {"org.dracor.manifest": json.dumps(manifest)},
+    )
+    result = runner.invoke(main, ["inspect", "some/image:tag"])
+    assert result.exit_code == 0
+    assert '"version": "v1"' in result.output
+    assert '"ger"' in result.output
+
+
+def test_inspect_prints_manifest_from_indexed_labels(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import dracor_snap.images as images
 
     sample_labels = {
-        "org.dracor.stable-dracor.version": "v1",
-        "org.dracor.stable-dracor.system.id": "abc-123",
-        "org.dracor.stable-dracor.corpora": "ger",
-        "org.dracor.stable-dracor.corpora.ger.corpusname": "ger",
+        "org.dracor.manifest.version": "v1",
+        "org.dracor.manifest.system.id": "abc-123",
+        "org.dracor.manifest.corpora": "ger",
+        "org.dracor.manifest.corpora.ger.corpusname": "ger",
     }
     monkeypatch.setattr(images, "get_labels_from_docker_image", lambda _img: sample_labels)
 
