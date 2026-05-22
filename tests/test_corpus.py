@@ -5,11 +5,20 @@ need no mocks. The loaders are exercised with a fake DraCorApi + `responses`-
 mocked HTTP; `latest_commit_hash` / `list_plays_in_repo` are monkeypatched.
 """
 
+from xml.etree import ElementTree as ET
+
 import pytest
 import responses
 
 from dracor_snap import corpus
-from dracor_snap.corpus import apply_play_filter, merge_source, parse_corpus_metadata
+from dracor_snap.corpus import (
+    apply_play_filter,
+    build_corpus_document,
+    merge_source,
+    parse_corpus_metadata,
+)
+
+_TEI = {"tei": "http://www.tei-c.org/ns/1.0"}
 
 SAMPLE_CORPUS_XML = """<?xml version="1.0"?>
 <TEI xmlns="http://www.tei-c.org/ns/1.0">
@@ -26,9 +35,15 @@ SAMPLE_CORPUS_XML = """<?xml version="1.0"?>
 
 
 class FakeApi:
-    """Minimal stand-in for DraCorApi — records calls, returns canned statuses."""
+    """Minimal stand-in for DraCorApi — records calls, returns canned statuses.
 
-    def __init__(self, post_status: int = 202, put_status: int = 200) -> None:
+    By default a POST is dispatched by call shape: a trigger-load POST
+    (``corpusname`` kwarg set) returns 202, a corpus-registration POST
+    returns 200. Pass ``post_status`` to force one status for every POST
+    (used to simulate a registration failure).
+    """
+
+    def __init__(self, post_status: int | None = None, put_status: int = 200) -> None:
         self.post_status = post_status
         self.put_status = put_status
         self.posts: list = []
@@ -36,7 +51,9 @@ class FakeApi:
 
     def post(self, data, **kwargs) -> int:
         self.posts.append((data, kwargs))
-        return self.post_status
+        if self.post_status is not None:
+            return self.post_status
+        return 202 if "corpusname" in kwargs else 200
 
     def put(self, data, **kwargs) -> int:
         self.puts.append((data, kwargs))
@@ -57,6 +74,33 @@ def test_parse_corpus_metadata_extracts_fields() -> None:
 def test_parse_corpus_metadata_tolerates_missing_fields() -> None:
     minimal = '<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader/></TEI>'
     assert parse_corpus_metadata(minimal) == {}
+
+
+# --- build_corpus_document -------------------------------------------------
+
+
+def test_build_corpus_document_minimal() -> None:
+    root = ET.fromstring(build_corpus_document("mycorpus", "My Corpus"))
+    assert root.tag == "{http://www.tei-c.org/ns/1.0}dracorCorpus"
+    assert root.find("tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:title", _TEI).text == "My Corpus"
+    assert root.find("tei:teiHeader/tei:fileDesc/tei:publicationStmt/tei:idno", _TEI).text == "mycorpus"
+    assert root.find("tei:teiHeader/tei:fileDesc/tei:publicationStmt/tei:ref", _TEI) is None
+
+
+def test_build_corpus_document_with_repository() -> None:
+    doc = build_corpus_document(
+        "ger", "GerDraCor", repository="https://github.com/dracor-org/gerdracor"
+    )
+    ref = ET.fromstring(doc).find("tei:teiHeader/tei:fileDesc/tei:publicationStmt/tei:ref", _TEI)
+    assert ref.get("type") == "repo"
+    assert ref.get("target") == "https://github.com/dracor-org/gerdracor"
+
+
+def test_build_corpus_document_escapes_special_chars() -> None:
+    # Must parse without error and round-trip the literal text.
+    doc = build_corpus_document("x", "Tom & Jerry's <Drama>")
+    title = ET.fromstring(doc).find("tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:title", _TEI)
+    assert title.text == "Tom & Jerry's <Drama>"
 
 
 # --- apply_play_filter -----------------------------------------------------
@@ -193,6 +237,21 @@ def test_load_corpus_from_repo_append_requires_name() -> None:
         corpus.load_corpus_from_repo(
             FakeApi(), github=object(), owner="o", repo="r", create=False
         )
+
+
+# --- registration error handling ------------------------------------------
+
+
+def test_ensure_corpus_raises_meaningful_error_on_failure() -> None:
+    api = FakeApi(post_status=500)
+    with pytest.raises(corpus.CorpusRegistrationError, match="XML POST /corpora"):
+        corpus._ensure_corpus(api, {"name": "x", "title": "X"}, create=True)
+
+
+def test_register_corpus_json_failure_points_to_xml() -> None:
+    api = FakeApi(post_status=500)
+    with pytest.raises(corpus.CorpusRegistrationError, match="XML"):
+        corpus.register_corpus_json(api, {"name": "x", "title": "X"})
 
 
 # --- load_corpus_from_api --------------------------------------------------

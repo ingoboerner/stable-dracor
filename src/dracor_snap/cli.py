@@ -23,16 +23,34 @@ from dracor_snap import __version__
 from dracor_snap.profiles import ProfileNotFoundError, ProfileRegistry
 
 
-def _setup_logging(verbose: bool) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
+#: The two masks of drama — comedy (left, smiling) and tragedy (right) —
+#: for DraCor: *Dra*ma *Cor*pora.
+_BANNER = r"""
+   .-~~~~~-.   .-~~~~~-.
+   / .   . \   / .   . \     d r a c o r - s n a p
+   |   o   |   |   o   |     ------------------------------
+   \ \___/ /   \ /^^^\ /     local DraCor, made reproducible
+   '-.....-'   '-.....-'
+"""
+
+
+def banner() -> str:
+    """Return the dracor-snap ASCII banner (comedy + tragedy masks)."""
+    return _BANNER
+
+
+def _setup_logging(verbosity: int) -> None:
+    """Map -v count to a log level. Default is quiet (WARNING); the CLI's
+    own click.echo output carries the actionable information."""
+    level = {0: logging.WARNING, 1: logging.INFO}.get(verbosity, logging.DEBUG)
     logging.basicConfig(level=level, format="%(levelname)s %(message)s")
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
-@click.option("-v", "--verbose", is_flag=True, help="Verbose logging (DEBUG level).")
+@click.option("-v", "--verbose", count=True, help="-v: info logging,  -vv: debug logging.")
 @click.version_option(version=__version__, prog_name="dracor-snap")
 @click.pass_context
-def main(ctx: click.Context, verbose: bool) -> None:
+def main(ctx: click.Context, verbose: int) -> None:
     """Manage a local DraCor stack from published Docker images."""
     _setup_logging(verbose)
     ctx.ensure_object(dict)
@@ -77,22 +95,34 @@ def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None
     client = DraCorSnap()
     ok = client.run(compose_file=str(compose_file))
     if not ok:
-        raise click.ClickException("stack did not come up cleanly")
-    click.echo("stack is up. frontend: http://localhost:8088")
+        raise click.ClickException(
+            "stack started but the API did not become reachable in time — "
+            "check `docker ps`, then `dracor-snap status`"
+        )
+    click.echo(banner())
+    click.secho("  stack is up", fg="green")
+    click.echo(f"    frontend   {client.frontend_url}")
+    click.echo(f"    API        {client.api_base_url}")
+    click.echo("")
+    click.echo("  next:  dracor-snap load ger  |  dracor-snap status  |  dracor-snap down")
 
 
 @main.command()
 def status() -> None:
-    """Report what's running."""
+    """Report the stack's URLs and which services are running."""
     from dracor_snap import DraCorSnap
 
     client = DraCorSnap()
-    containers = client.list_docker_containers(only_running=True)
-    if not containers:
-        click.echo("no containers running")
+    click.echo(f"  frontend   {client.frontend_url}")
+    click.echo(f"  API        {client.api_base_url}")
+    click.echo("")
+    services = client.services
+    detected = {name: svc for name, svc in services.items() if svc}
+    if not detected:
+        click.echo("  no DraCor services detected — is the stack up? (`dracor-snap up`)")
         return
-    for c in containers:
-        click.echo(f"  {c.get('Names', '?'):40} {c.get('Image', '?'):30} {c.get('State', '?')}")
+    for name, svc in detected.items():
+        click.echo(f"  {name:12} {svc.get('image', '?'):28} {svc.get('container', '?')}")
 
 
 @main.command()
@@ -206,18 +236,22 @@ def load_from_repo(repo: str, owner: str, as_name: str | None, into: str | None,
         raise click.UsageError("--exclude and --include are mutually exclusive")
     _check_as_into(as_name, into)
     from dracor_snap import DraCorSnap
+    from dracor_snap.corpus import CorpusRegistrationError
 
     client = DraCorSnap()
-    ok = client.load_corpus_from_repo(
-        repo=repo,
-        owner=owner,
-        as_name=as_name,
-        into=into,
-        commit=commit,
-        branch=branch,
-        exclude=list(exclude) or None,
-        include=list(include) or None,
-    )
+    try:
+        ok = client.load_corpus_from_repo(
+            repo=repo,
+            owner=owner,
+            as_name=as_name,
+            into=into,
+            commit=commit,
+            branch=branch,
+            exclude=list(exclude) or None,
+            include=list(include) or None,
+        )
+    except CorpusRegistrationError as e:
+        raise click.ClickException(str(e))
     if not ok:
         raise click.ClickException(f"load-from-repo {repo!r} completed with errors")
     click.echo(f"loaded corpus from repo {owner}/{repo}" + (f" into {into}" if into else ""))
@@ -240,16 +274,20 @@ def load_from_api(corpus: str, source_url: str | None, as_name: str | None,
         raise click.UsageError("--exclude and --include are mutually exclusive")
     _check_as_into(as_name, into)
     from dracor_snap import DraCorSnap
+    from dracor_snap.corpus import CorpusRegistrationError
 
     client = DraCorSnap()
-    ok = client.load_corpus_from_api(
-        source_corpus=corpus,
-        source_api_url=source_url,
-        as_name=as_name,
-        into=into,
-        exclude=list(exclude) or None,
-        include=list(include) or None,
-    )
+    try:
+        ok = client.load_corpus_from_api(
+            source_corpus=corpus,
+            source_api_url=source_url,
+            as_name=as_name,
+            into=into,
+            exclude=list(exclude) or None,
+            include=list(include) or None,
+        )
+    except CorpusRegistrationError as e:
+        raise click.ClickException(str(e))
     if not ok:
         raise click.ClickException(f"load-from-api {corpus!r} completed with errors")
     click.echo(f"loaded corpus from API: {into or as_name or corpus}")
@@ -266,9 +304,13 @@ def load_from_dir(path: Path, as_name: str | None, into: str | None) -> None:
     """
     _check_as_into(as_name, into, require_one=True)
     from dracor_snap import DraCorSnap
+    from dracor_snap.corpus import CorpusRegistrationError
 
     client = DraCorSnap()
-    ok = client.load_corpus_from_files(directory=str(path), as_name=as_name, into=into)
+    try:
+        ok = client.load_corpus_from_files(directory=str(path), as_name=as_name, into=into)
+    except CorpusRegistrationError as e:
+        raise click.ClickException(str(e))
     if not ok:
         raise click.ClickException(f"load-from-dir {path} completed with errors")
     click.echo(f"loaded plays from {path} -> corpus {into or as_name}")

@@ -34,6 +34,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape, quoteattr
 
 import requests
 
@@ -43,6 +44,15 @@ from dracor_snap.github import GitHubClient, latest_commit_hash, list_plays_in_r
 RAW_BASE = "https://raw.githubusercontent.com"
 TEI_NS = {"tei": "http://www.tei-c.org/ns/1.0"}
 DEFAULT_SOURCE_API = "https://dracor.org/api/v1/"
+
+
+class CorpusRegistrationError(RuntimeError):
+    """Raised when registering a corpus with the DraCor API fails.
+
+    Carries a human-readable, actionable message — surfaced verbatim by the
+    CLI — rather than letting a failed registration cascade into a series of
+    confusing 404s when plays are then PUT into a corpus that was never made.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +93,40 @@ def parse_corpus_metadata(corpus_xml_text: str) -> dict:
         meta["description"] = "".join(p.text or "" for p in desc_parts)
 
     return meta
+
+
+def build_corpus_document(name: str, title: str, repository: str | None = None) -> str:
+    """Build a minimal ``dracorCorpus`` TEI document for registering a corpus.
+
+    This is the body for ``POST /corpora`` with ``Content-Type:
+    application/xml``. The XML path is used rather than JSON because the
+    JSON handler (``api:corpora-post-json``) is broken in DraCor API 1.3.0 —
+    it references an undeclared ``$auth`` and 500s unconditionally. The XML
+    handler (``api:corpora-post-tei``) works.
+
+    Shape follows the OpenAPI spec's ``application/xml`` example: root
+    element ``dracorCorpus``, title in ``titleStmt``, corpus name in a plain
+    ``idno``, optional repository URL in ``ref[@type="repo"]``.
+    """
+    ref = (
+        f'\n        <ref type="repo" target={quoteattr(repository)}/>'
+        if repository
+        else ""
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<dracorCorpus xmlns="http://www.tei-c.org/ns/1.0">\n'
+        "  <teiHeader>\n"
+        "    <fileDesc>\n"
+        f"      <titleStmt><title>{escape(title)}</title></titleStmt>\n"
+        "      <publicationStmt>\n"
+        "        <publisher>DraCor</publisher>\n"
+        f"        <idno>{escape(name)}</idno>{ref}\n"
+        "      </publicationStmt>\n"
+        "    </fileDesc>\n"
+        "  </teiHeader>\n"
+        "</dracorCorpus>\n"
+    )
 
 
 def apply_play_filter(
@@ -195,13 +239,66 @@ def load_corpus_native(
 # ---------------------------------------------------------------------------
 
 
+def register_corpus_xml(api: DraCorApi, metadata: dict) -> int:
+    """Register a corpus by POSTing a ``dracorCorpus`` document as application/xml.
+
+    The working path on DraCor API 1.3.0. Returns the HTTP status code.
+    """
+    document = build_corpus_document(
+        name=metadata["name"],
+        title=metadata.get("title") or metadata["name"],
+        repository=metadata.get("repository"),
+    )
+    return api.post(
+        document,
+        method="corpora",
+        headers={"Content-Type": "application/xml"},
+        payload_format="xml",
+    )
+
+
+def register_corpus_json(api: DraCorApi, metadata: dict) -> int:
+    """Register a corpus by POSTing JSON metadata as application/json.
+
+    NOT used by default — kept deliberately. The JSON handler
+    (``api:corpora-post-json``) is broken in DraCor API 1.3.0: it references
+    an undeclared ``$auth`` and 500s unconditionally (see
+    :func:`build_corpus_document`). Once that upstream bug is fixed, the
+    loaders can switch from :func:`register_corpus_xml` back to this — JSON
+    is the simpler, cleaner corpus-creation contract.
+    """
+    body: dict = {"name": metadata["name"], "title": metadata.get("title") or metadata["name"]}
+    if metadata.get("repository"):
+        body["repository"] = metadata["repository"]
+    status = api.post(body, method="corpora", headers={"Content-Type": "application/json"})
+    if status not in (200, 201):
+        raise CorpusRegistrationError(
+            f"JSON corpus registration failed (HTTP {status}). The JSON "
+            f"POST /corpora handler is broken in DraCor API <= 1.3.0 "
+            f"(api:corpora-post-json references an undeclared $auth and 500s "
+            f"unconditionally). Register the corpus via XML instead — "
+            f"build_corpus_document() + register_corpus_xml()."
+        )
+    return status
+
+
 def _ensure_corpus(api: DraCorApi, metadata: dict, create: bool) -> None:
-    """POST corpus metadata to create the corpus, unless appending."""
+    """Register the corpus (unless appending to an existing one).
+
+    Uses :func:`register_corpus_xml`; flip to :func:`register_corpus_json`
+    once DraCor API restores a working JSON ``POST /corpora`` handler.
+    Raises :class:`CorpusRegistrationError` on failure so the caller fails
+    fast with an actionable message rather than cascading into 404s.
+    """
     if not create:
         return
-    status = api.post(metadata, method="corpora")
+    status = register_corpus_xml(api, metadata)
     if status not in (200, 201):
-        logging.warning("Creating corpus %r returned status %s.", metadata.get("name"), status)
+        raise CorpusRegistrationError(
+            f"Could not register corpus {metadata.get('name')!r}: the DraCor API "
+            f"returned HTTP {status} for the XML POST /corpora. Check the stack "
+            f"is up (`dracor-snap status`) and the eXist admin password is empty."
+        )
 
 
 def _push_play(api: DraCorApi, corpus_name: str, play: str, tei_text: str) -> bool:

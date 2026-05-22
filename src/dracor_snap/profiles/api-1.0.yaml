@@ -3,7 +3,7 @@
 # This profile mirrors the legacy configurations/compose.fullstack.v1.empty.yml
 # (the upstream lineup as of late 2024).
 
-name: stable-dracor
+name: dracor-snap
 services:
   api:
     image: dracor/api:1.0

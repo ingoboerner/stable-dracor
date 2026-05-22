@@ -166,15 +166,21 @@ class DraCorSnap:
         else:
             logging.warning(f"Local DraCor API is not available at {self._api_base_url}.")
 
+        # GitHub access token: explicit argument wins; otherwise fall back
+        # to the GITHUB_TOKEN environment variable.
         if github_access_token is not None:
             self._github_access_token = github_access_token
+            logging.info("Using the supplied GitHub access token.")
+        elif os.environ.get("GITHUB_TOKEN"):
+            self._github_access_token = os.environ["GITHUB_TOKEN"]
+            logging.info("Using GitHub access token from $GITHUB_TOKEN.")
         else:
             self._github_access_token = None
-            logging.warning("Personal GitHub Access Token is not supplied. Requests to the GitHub API might be affected"
-                            " by rate limiting.")
+            logging.info("No GitHub access token — set $GITHUB_TOKEN to raise the API rate limit.")
 
-        # GitHub API client (corpus loading from repos). Owns the access token.
-        self._github = GitHubClient(self._github_access_token)
+        # GitHub client is built lazily (see the _github property) so commands
+        # that never touch GitHub stay quiet.
+        self._github_client = None
 
         # Check for the Operation System. Will output a Warning if working on Windows ;)
         self._check_operation_system()
@@ -202,6 +208,37 @@ class DraCorSnap:
 
         # Metadata on loaded corpora
         self._corpora = {}
+
+    # -- public accessors --------------------------------------------------
+
+    @property
+    def api_base_url(self) -> str:
+        """Base URL of the local DraCor API (no trailing slash)."""
+        return self._api_base_url.rstrip("/")
+
+    @property
+    def frontend_url(self) -> str:
+        """URL of the DraCor frontend (the API is proxied beneath it)."""
+        return self._api_base_url.split("/api")[0].rstrip("/")
+
+    @property
+    def services(self) -> dict:
+        """The detected stack services (api/frontend/metrics/triplestore).
+
+        Values are ``None`` for services not currently detected.
+        """
+        return self._services
+
+    @property
+    def _github(self) -> GitHubClient:
+        """Lazily-constructed GitHub client.
+
+        Built on first use so commands that never touch GitHub (``load``,
+        ``list-corpora``, ``status`` …) don't emit GitHub-related logging.
+        """
+        if self._github_client is None:
+            self._github_client = GitHubClient(self._github_access_token)
+        return self._github_client
 
     def _prepare_system_metadata(self) -> dict:
         """Helper funtion to prepare metadata on running system"""
@@ -270,7 +307,7 @@ class DraCorSnap:
             logging.debug(f"Caught exception: {str(err)}.")
             raise ConnectionError("Can not establish connection.")
 
-    def _wait_for_api_connection(self, max_retries: int = 10) -> bool:
+    def _wait_for_api_connection(self, max_retries: int = 36) -> bool:
         """Helper function to periodically check connection to DraCor API"""
         connection = False
         attempts = max_retries
@@ -490,7 +527,7 @@ class DraCorSnap:
         if self._name:
             stack_name = self._name
         else:
-            stack_name = "stable-dracor"
+            stack_name = "dracor-snap"
 
         if compose_file is None:
 

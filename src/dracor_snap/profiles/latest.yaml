@@ -2,7 +2,7 @@
 # Alias for the most recent known-good profile (currently mirrors api-1.3.yaml).
 # Bump this file in lockstep with releases of dracor-snap.
 
-name: stable-dracor
+name: dracor-snap
 services:
   api:
     image: dracor/api:1.3.0
