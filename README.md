@@ -20,10 +20,21 @@ pip install -e ".[dev]"         # with test dependencies
 
 ```python
 from dracor_snap import DraCorSnap
+from dracor_snap.profiles import ProfileRegistry
 
 snap = DraCorSnap(name="my-local")
-snap.run()                                     # spin up the stack
-snap.copy_corpus(source_corpusname="tat")      # copy TatDraCor from dracor.org
+snap.run(compose_file=str(ProfileRegistry().resolve_path("latest")))  # spin up the stack
+snap.load_corpus("tat")                        # load TatDraCor (DraCor-native)
+```
+
+The client-side loaders give you commit-pinning, play filtering and
+multi-source corpora:
+
+```python
+snap.load_corpus_from_repo("gerdracor", commit="a1b2c3", as_name="ger")
+snap.load_corpus_from_api("rus", as_name="rus")
+snap.bake("me/my-dracor:v1")                   # snapshot into a reproducible image
+snap.restore_from_manifest("me/my-dracor:v1")  # rebuild a system from a manifest
 ```
 
 > The legacy name `StableDraCor` is still importable as an alias for one
