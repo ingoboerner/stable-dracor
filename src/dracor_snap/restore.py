@@ -410,18 +410,30 @@ def system_from_manifest(
     profile_name: str | None = None,
     compose_file: str | None = None,
     verify: bool = True,
+    name: str | None = None,
+    port_offset: int = 0,
 ) -> dict:
     """Rebuild a DraCor system from a manifest — the public R13 entry point.
 
     Constructs a :class:`DraCorSnap`, then delegates to :func:`restore_system`.
     ``manifest_source`` may be a manifest dict, a manifest ``.json`` path, or a
     baked image tag (see :func:`load_manifest`).
+
+    Args:
+        name: docker-compose project name for the restored stack. Defaults to
+            the manifest's system name. Set it — together with ``port_offset``
+            — to restore alongside an already-running stack.
+        port_offset: shift every host port of the restored stack by this much.
     """
     from dracor_snap import DraCorSnap  # lazy — avoids an import cycle
 
     manifest = load_manifest(manifest_source)
     system = manifest.get("system", {})
-    snap = DraCorSnap(name=system.get("name"), description=system.get("description"))
+    snap = DraCorSnap(
+        name=name or system.get("name"),
+        description=system.get("description"),
+        port_offset=port_offset,
+    )
     return restore_system(
         snap,
         manifest,

@@ -30,6 +30,13 @@ def test_help_lists_all_commands(runner: CliRunner) -> None:
         assert cmd in result.output
 
 
+def test_help_lists_global_multistack_options(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["--help"])
+    assert result.exit_code == 0
+    for opt in ("--name", "--port-offset", "--api-url"):
+        assert opt in result.output
+
+
 def test_version(runner: CliRunner) -> None:
     result = runner.invoke(main, ["--version"])
     assert result.exit_code == 0

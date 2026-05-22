@@ -41,6 +41,18 @@ def test_init_name_and_description(DraCorSnap) -> None:
     assert client._description == "test stack"
 
 
+def test_init_port_offset_shifts_the_api_url(DraCorSnap) -> None:
+    """A port offset shifts the derived frontend port (8088 + N)."""
+    client = DraCorSnap(port_offset=100)
+    assert client._api_base_url == "http://localhost:8188/api/v1/"
+    assert client._port_offset == 100
+
+
+def test_init_explicit_api_url_overrides_port_offset(DraCorSnap) -> None:
+    client = DraCorSnap(port_offset=100, api_base_url="http://example.org/api/v1/")
+    assert client._api_base_url == "http://example.org/api/v1/"
+
+
 def test_init_explicit_credentials(DraCorSnap) -> None:
     client = DraCorSnap(username="alice", password="hunter2")
     assert client._username == "alice"

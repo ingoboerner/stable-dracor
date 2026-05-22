@@ -9,9 +9,11 @@ module-of-free-functions shape as :mod:`dracor_snap.bake`,
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import subprocess
+from pathlib import Path
 
 import requests
 import yaml
@@ -48,11 +50,18 @@ def project_name(name: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def list_containers(only_running: bool = False) -> list[dict]:
-    """Return Docker containers as a list of dicts (``docker ps [-a]``)."""
+def list_containers(only_running: bool = False, project: str | None = None) -> list[dict]:
+    """Return Docker containers as a list of dicts (``docker ps [-a]``).
+
+    With ``project`` the result is filtered to one docker-compose project
+    (the ``com.docker.compose.project`` label) — so a stack can be inspected
+    in isolation when several run side by side.
+    """
     cmd = ["docker", "ps", "--format", "{{json . }}"]
     if not only_running:
         cmd.insert(2, "-a")
+    if project:
+        cmd += ["--filter", f"label=com.docker.compose.project={project}"]
     operation = subprocess.run(cmd, capture_output=True)
     return [
         json.loads(item)
@@ -85,15 +94,24 @@ def _detect_one(name: str, expected_image: str, containers: list) -> dict | None
     return {"container": container["ID"], "image": container["Image"]}
 
 
-def detect_services(major_version: str = "v1", containers: list | None = None) -> dict:
+def detect_services(
+    major_version: str = "v1",
+    project: str | None = None,
+    containers: list | None = None,
+) -> dict:
     """Detect running DraCor service containers by image name.
 
     Returns a fresh ``{api, frontend, metrics, triplestore}`` dict; each value
     is ``{"container": id, "image": image}`` for a detected service, else
     ``None``. Assumes the stack uses the standard ``dracor/*`` images.
+
+    With ``project`` only that docker-compose project's containers are
+    considered — the way to tell two side-by-side stacks apart. If the
+    project filter matches nothing at all, detection retries unfiltered, so
+    a stack started outside dracor-snap (a different project) is still found.
     """
     if containers is None:
-        containers = list_containers(only_running=True)
+        containers = list_containers(only_running=True, project=project)
     images = _SERVICE_IMAGES_LEGACY if major_version == "v0" else _SERVICE_IMAGES
 
     services: dict = {
@@ -103,6 +121,13 @@ def detect_services(major_version: str = "v1", containers: list | None = None) -
     # The api/eXist container may instead derive from dracor/stable-dracor.
     if services["api"] is None:
         services["api"] = _detect_one("api", "dracor/stable-dracor", containers)
+
+    if project and all(v is None for v in services.values()):
+        logging.debug(
+            "No containers in compose project %r — retrying detection unfiltered.",
+            project,
+        )
+        return detect_services(major_version, project=None)
     return services
 
 
@@ -128,30 +153,89 @@ def fetch_default_compose() -> str | None:
     return raw
 
 
+#: Canonical host port a non-offset DraCor stack publishes the frontend on.
+#: The api's ``DRACOR_API_BASE`` embeds it; a port offset shifts it.
+_FRONTEND_HOST_PORT = 8088
+
+
+def _shift_port(entry, offset: int):
+    """Shift the *host* side of a ``"HOST:CONTAINER"`` compose port mapping."""
+    host, sep, rest = str(entry).partition(":")
+    if not sep or not host.isdigit():
+        return entry  # a bare container port, or non-numeric — leave it
+    return f"{int(host) + offset}:{rest}"
+
+
+def _shift_env(env, offset: int):
+    """Shift the frontend host port embedded in service environment values."""
+    old = f"localhost:{_FRONTEND_HOST_PORT}"
+    new = f"localhost:{_FRONTEND_HOST_PORT + offset}"
+    if isinstance(env, dict):
+        return {k: (v.replace(old, new) if isinstance(v, str) else v) for k, v in env.items()}
+    if isinstance(env, list):
+        return [e.replace(old, new) if isinstance(e, str) else e for e in env]
+    return env
+
+
+def apply_port_offset(compose: dict, offset: int) -> dict:
+    """Return a copy of a compose dict with every host port shifted by ``offset``.
+
+    Container ports are left untouched — only the host side of each
+    ``"HOST:CONTAINER"`` mapping moves — so several stacks can run side by
+    side. The api service's ``DRACOR_API_BASE`` (which embeds the frontend
+    host port) is shifted to match. ``offset`` of 0 is a no-op.
+    """
+    if not offset:
+        return compose
+    shifted = copy.deepcopy(compose)
+    for svc in shifted.get("services", {}).values():
+        if not isinstance(svc, dict):
+            continue
+        if "ports" in svc:
+            svc["ports"] = [_shift_port(p, offset) for p in svc["ports"]]
+        if "environment" in svc:
+            svc["environment"] = _shift_env(svc["environment"], offset)
+    return shifted
+
+
 def compose_up(stack_name: str, *, compose_file: str | None = None,
-               url: str | None = None) -> bool:
+               url: str | None = None, port_offset: int = 0) -> bool:
     """Bring a stack up with ``docker compose up -d``.
 
     Uses a local ``compose_file``, a compose downloaded from ``url``, or — when
-    neither is given — the bundled default. Returns True if the up command was
-    issued successfully.
+    neither is given — the bundled default. ``port_offset`` shifts every host
+    port (see :func:`apply_port_offset`) so the stack can run alongside others.
+    Returns True if the up command was issued successfully.
     """
-    if compose_file is not None:
+    # Fast path: a compose file, default ports — hand the file straight to docker.
+    if compose_file is not None and not port_offset:
         result = subprocess.run(
             ["docker", "compose", "-p", stack_name, "-f", compose_file, "up", "-d"]
         )
         logging.debug("Started stack %r from compose file %s.", stack_name, compose_file)
         return result.returncode == 0
 
-    raw = _download(url) if url is not None else fetch_default_compose()
+    # Otherwise resolve the compose to text (so it can be offset and/or piped).
+    if compose_file is not None:
+        raw = Path(compose_file).read_text(encoding="utf-8")
+    elif url is not None:
+        raw = _download(url)
+    else:
+        raw = fetch_default_compose()
     if raw is None:
         logging.warning("No compose configuration available — cannot start the stack.")
         return False
+    if port_offset:
+        raw = yaml.safe_dump(apply_port_offset(yaml.safe_load(raw), port_offset))
+
     result = subprocess.run(
         ["docker", "compose", "-p", stack_name, "-f", "-", "up", "-d"],
         input=raw.encode("utf-8"),
     )
-    logging.info("Started stack %r from a downloaded compose file.", stack_name)
+    logging.info(
+        "Started stack %r%s.",
+        stack_name, f" with port offset {port_offset}" if port_offset else "",
+    )
     return result.returncode == 0
 
 

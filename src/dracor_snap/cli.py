@@ -4,11 +4,14 @@ A thin Click layer over the :class:`dracor_snap.DraCorSnap` library. The
 library stays usable directly from Python; the CLI just wires commands to
 library methods.
 
-Command groups mirror the library's usage shape (see the notebooks):
-stack lifecycle (`up`/`down`/`status`), corpus loading (`load from-api`/
-`from-repo`/`from-dir`), corpus management (`list-corpora`/`remove`),
-profiles, image inspection (`inspect`), and the snapshot round-trip
-(`bake` -> a self-describing image, `restore` -> rebuild from a manifest).
+Commands mirror the library's usage shape (see the notebooks): stack
+lifecycle (`up`/`down`/`status`), corpus loading (`load` / `load-from-api`
+/ `-repo` / `-dir`), corpus management (`list-corpora`/`remove`), profiles,
+image inspection (`inspect`), and the snapshot round-trip (`bake` -> a
+self-describing image, `restore` -> rebuild from a manifest).
+
+The global `--name` / `--port-offset` options (given *before* the
+subcommand) let several stacks run side by side.
 """
 
 from __future__ import annotations
@@ -47,15 +50,47 @@ def _setup_logging(verbosity: int) -> None:
     logging.basicConfig(level=level, format="%(levelname)s %(message)s")
 
 
+def _client(ctx: click.Context):
+    """Build a DraCorSnap honouring the global --name / --port-offset / --api-url.
+
+    Threading these through one helper is what lets every command target the
+    same side-by-side stack consistently.
+    """
+    from dracor_snap import DraCorSnap
+
+    return DraCorSnap(
+        name=ctx.obj.get("name"),
+        port_offset=ctx.obj.get("port_offset", 0),
+        api_base_url=ctx.obj.get("api_url"),
+    )
+
+
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("-v", "--verbose", count=True, help="-v: info logging,  -vv: debug logging.")
+@click.option("--name", default=None,
+              help="Stack name = docker compose project. Set it to run stacks side by side.")
+@click.option("--port-offset", "port_offset", type=int, default=0, metavar="N",
+              help="Shift every host port by N, so a stack runs alongside the default one.")
+@click.option("--api-url", "api_url", default=None,
+              help="Target a DraCor API at this base URL directly (overrides --port-offset).")
 @click.version_option(version=__version__, prog_name="dracor-snap")
 @click.pass_context
-def main(ctx: click.Context, verbose: int) -> None:
-    """Manage a local DraCor stack from published Docker images."""
+def main(ctx: click.Context, verbose: int, name: str | None,
+         port_offset: int, api_url: str | None) -> None:
+    """Manage a local DraCor stack from published Docker images.
+
+    To run a second stack alongside the default one, give it a name and a
+    port offset *before* the subcommand, e.g.:
+
+        dracor-snap --name stack2 --port-offset 100 up
+        dracor-snap --name stack2 --port-offset 100 load ger
+    """
     _setup_logging(verbose)
     ctx.ensure_object(dict)
     ctx.obj["registry"] = ProfileRegistry()
+    ctx.obj["name"] = name
+    ctx.obj["port_offset"] = port_offset
+    ctx.obj["api_url"] = api_url
 
 
 # ---------------------------------------------------------------------
@@ -81,8 +116,6 @@ def main(ctx: click.Context, verbose: int) -> None:
 @click.pass_context
 def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None:
     """Spin up the DraCor stack."""
-    from dracor_snap import DraCorSnap
-
     if compose_file is None:
         registry: ProfileRegistry = ctx.obj["registry"]
         try:
@@ -93,7 +126,11 @@ def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None
     else:
         click.echo(f"using compose file: {compose_file}")
 
-    client = DraCorSnap()
+    offset = ctx.obj.get("port_offset", 0)
+    if offset:
+        click.echo(f"port offset: {offset} (frontend {8088 + offset}, api {8080 + offset})")
+
+    client = _client(ctx)
     ok = client.run(compose_file=str(compose_file))
     if not ok:
         raise click.ClickException(
@@ -109,11 +146,10 @@ def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None
 
 
 @main.command()
-def status() -> None:
+@click.pass_context
+def status(ctx: click.Context) -> None:
     """Report the stack's URLs and which services are running."""
-    from dracor_snap import DraCorSnap
-
-    client = DraCorSnap()
+    client = _client(ctx)
     click.echo(f"  frontend   {client.frontend_url}")
     click.echo(f"  API        {client.api_base_url}")
     click.echo("")
@@ -129,15 +165,14 @@ def status() -> None:
 @main.command()
 @click.option("--volumes", is_flag=True,
               help="Also remove the stack's data volumes (full reset, `docker compose down -v`).")
-def down(volumes: bool) -> None:
+@click.pass_context
+def down(ctx: click.Context, volumes: bool) -> None:
     """Stop the running DraCor stack.
 
     With --volumes, removes the containers and their data volumes (a full
     reset). Without it, just stops the containers so they can be restarted.
     """
-    from dracor_snap import DraCorSnap
-
-    client = DraCorSnap()
+    client = _client(ctx)
     if client.down(volumes=volumes):
         click.echo("stack stopped and data volumes removed" if volumes else "stack stopped")
     else:
@@ -151,11 +186,10 @@ def down(volumes: bool) -> None:
 
 
 @main.command("list-corpora")
-def list_corpora() -> None:
+@click.pass_context
+def list_corpora(ctx: click.Context) -> None:
     """List corpora loaded in the running stack."""
-    from dracor_snap import DraCorSnap
-
-    client = DraCorSnap()
+    client = _client(ctx)
     corpora = client.list_corpora()
     if not corpora:
         click.echo("no corpora loaded")
@@ -170,11 +204,10 @@ def list_corpora() -> None:
 
 @main.command()
 @click.argument("corpus")
-def remove(corpus: str) -> None:
+@click.pass_context
+def remove(ctx: click.Context, corpus: str) -> None:
     """Remove a corpus from the running stack."""
-    from dracor_snap import DraCorSnap
-
-    client = DraCorSnap()
+    client = _client(ctx)
     if client.remove_corpus(corpusname=corpus):
         click.echo(f"removed corpus: {corpus}")
     else:
@@ -194,16 +227,15 @@ def remove(corpus: str) -> None:
 @main.command()
 @click.argument("corpus")
 @click.option("--branch", default="main", show_default=True, help="Branch to read corpus.xml from.")
-def load(corpus: str, branch: str) -> None:
+@click.pass_context
+def load(ctx: click.Context, corpus: str, branch: str) -> None:
     """Load a known DraCor corpus the native way.
 
     Resolves CORPUS via the DraCor registry, registers its corpus.xml and
     triggers the API's own loader. Whole corpus, current HEAD. For commit
     pinning or play filtering, use `load-from-repo`.
     """
-    from dracor_snap import DraCorSnap
-
-    client = DraCorSnap()
+    client = _client(ctx)
     try:
         ok = client.load_corpus(corpus, branch=branch)
     except ValueError as e:
@@ -234,8 +266,10 @@ def _check_as_into(as_name, into, *, require_one: bool = False) -> None:
 @click.option("--branch", default="main", show_default=True, help="Branch label for provenance.")
 @click.option("--exclude", multiple=True, help="Play slug to skip (repeatable).")
 @click.option("--include", multiple=True, help="Play slug to keep — only these (repeatable).")
-def load_from_repo(repo: str, owner: str, as_name: str | None, into: str | None,
-                   commit: str | None, branch: str, exclude: tuple, include: tuple) -> None:
+@click.pass_context
+def load_from_repo(ctx: click.Context, repo: str, owner: str, as_name: str | None,
+                   into: str | None, commit: str | None, branch: str,
+                   exclude: tuple, include: tuple) -> None:
     """Load a corpus by walking a GitHub repo client-side.
 
     Unlike `load`, this fetches and pushes the TEI files itself — which is
@@ -245,10 +279,9 @@ def load_from_repo(repo: str, owner: str, as_name: str | None, into: str | None,
     if exclude and include:
         raise click.UsageError("--exclude and --include are mutually exclusive")
     _check_as_into(as_name, into)
-    from dracor_snap import DraCorSnap
     from dracor_snap.corpus import CorpusRegistrationError
 
-    client = DraCorSnap()
+    client = _client(ctx)
     try:
         ok = client.load_corpus_from_repo(
             repo=repo,
@@ -274,8 +307,10 @@ def load_from_repo(repo: str, owner: str, as_name: str | None, into: str | None,
 @click.option("--into", default=None, help=_INTO_HELP)
 @click.option("--exclude", multiple=True, help="Play slug to skip (repeatable).")
 @click.option("--include", multiple=True, help="Play slug to keep — only these (repeatable).")
-def load_from_api(corpus: str, source_url: str | None, as_name: str | None,
-                  into: str | None, exclude: tuple, include: tuple) -> None:
+@click.pass_context
+def load_from_api(ctx: click.Context, corpus: str, source_url: str | None,
+                  as_name: str | None, into: str | None,
+                  exclude: tuple, include: tuple) -> None:
     """Copy a corpus from a running DraCor API (e.g. dracor.org).
 
     Use --into to add this API slice as another source of an existing corpus.
@@ -283,10 +318,9 @@ def load_from_api(corpus: str, source_url: str | None, as_name: str | None,
     if exclude and include:
         raise click.UsageError("--exclude and --include are mutually exclusive")
     _check_as_into(as_name, into)
-    from dracor_snap import DraCorSnap
     from dracor_snap.corpus import CorpusRegistrationError
 
-    client = DraCorSnap()
+    client = _client(ctx)
     try:
         ok = client.load_corpus_from_api(
             source_corpus=corpus,
@@ -307,16 +341,16 @@ def load_from_api(corpus: str, source_url: str | None, as_name: str | None,
 @click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--as", "as_name", default=None, help=_AS_HELP)
 @click.option("--into", default=None, help=_INTO_HELP)
-def load_from_dir(path: Path, as_name: str | None, into: str | None) -> None:
+@click.pass_context
+def load_from_dir(ctx: click.Context, path: Path, as_name: str | None, into: str | None) -> None:
     """Load plays from a local directory of TEI files.
 
     Use --into to add the directory as another source of an existing corpus.
     """
     _check_as_into(as_name, into, require_one=True)
-    from dracor_snap import DraCorSnap
     from dracor_snap.corpus import CorpusRegistrationError
 
-    client = DraCorSnap()
+    client = _client(ctx)
     try:
         ok = client.load_corpus_from_files(directory=str(path), as_name=as_name, into=into)
     except CorpusRegistrationError as e:
@@ -395,17 +429,18 @@ def inspect(image: str) -> None:
               help="Push a multi-arch image, or build a local single-arch one.")
 @click.option("--no-sanitize", is_flag=True,
               help="Skip the pre-bake sanitisation pass (not recommended).")
-def bake(tag: str, profile_name: str, platforms: tuple, push: bool, no_sanitize: bool) -> None:
+@click.pass_context
+def bake(ctx: click.Context, tag: str, profile_name: str, platforms: tuple,
+         push: bool, no_sanitize: bool) -> None:
     """Bake the running stack into a self-describing, reproducible image.
 
     Sanitises the eXist data dir, captures per-corpus provenance, and builds
     the image with `docker buildx` — the provenance manifest is embedded in
     the image's Docker labels.
     """
-    from dracor_snap import DraCorSnap
     from dracor_snap.bake import BakeError
 
-    client = DraCorSnap()
+    client = _client(ctx)
     try:
         result = client.bake(
             tag,
@@ -441,13 +476,17 @@ def bake(tag: str, profile_name: str, platforms: tuple, push: bool, no_sanitize:
               help="Compose file to use instead of a bundled profile.")
 @click.option("--no-verify", is_flag=True,
               help="Skip the post-restore verification pass.")
-def restore(source: str, profile_name: str | None,
+@click.pass_context
+def restore(ctx: click.Context, source: str, profile_name: str | None,
             compose_file: Path | None, no_verify: bool) -> None:
     """Rebuild a DraCor system from a manifest — the inverse of `bake`.
 
     SOURCE is a baked image tag OR a path to a manifest .json file. The stack
     is rebuilt from fresh upstream images and every recorded corpus load is
     replayed. Works from a shared manifest file alone — no image needed.
+
+    Honours the global --name / --port-offset, so a system can be restored
+    alongside an already-running stack.
     """
     from dracor_snap.restore import RestoreError, system_from_manifest
 
@@ -457,6 +496,8 @@ def restore(source: str, profile_name: str | None,
             profile_name=profile_name,
             compose_file=str(compose_file) if compose_file else None,
             verify=not no_verify,
+            name=ctx.obj.get("name"),
+            port_offset=ctx.obj.get("port_offset", 0),
         )
     except RestoreError as e:
         raise click.ClickException(str(e))

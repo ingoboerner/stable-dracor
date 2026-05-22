@@ -75,7 +75,8 @@ class DraCorSnap:
                  name: str = None,
                  description: str = None,
                  github_access_token: str = None,
-                 manifest: dict = None):
+                 manifest: dict = None,
+                 port_offset: int = 0):
         """
 
         Args:
@@ -88,6 +89,9 @@ class DraCorSnap:
              github_access_token (str, optional): Github Personal Access token used to indentify
                 when sending API requests to the GitHub API. Allows for higher rate limit then anonymous requests.
             manifest (dict, optional): Manifest describing a system with pre-loaded corpora
+            port_offset (int, optional): Shift every host port of the stack by this
+                amount, so it can run alongside another stack (frontend 8088+N,
+                api 8080+N, …). Default 0. Ignored when api_base_url is set explicitly.
         """
 
         # Set a uuid
@@ -121,18 +125,22 @@ class DraCorSnap:
         else:
             self._api_major_version = "v1"
 
+        # Port offset — lets a stack run alongside another (see run()).
+        self._port_offset = port_offset
+
         if api_base_url is not None:
             logging.debug(f"Update api_base_url with: {api_base_url}")
             self._api_base_url = api_base_url
         else:
+            port = 8088 + port_offset
             if self._api_major_version == "v1":
-                self._api_base_url = "http://localhost:8088/api/v1/"
+                self._api_base_url = f"http://localhost:{port}/api/v1/"
             elif self._api_major_version == "v0":
                 # this currently works as fallback. Might have to change that here if the default behaviour changes
-                self._api_base_url = "http://localhost:8088/api/"
+                self._api_base_url = f"http://localhost:{port}/api/"
             else:
                 # this fallback is experimental
-                self._api_base_url = f"http://localhost:8088/{self._api_major_version}/"
+                self._api_base_url = f"http://localhost:{port}/{self._api_major_version}/"
 
         if username is not None:
             logging.debug(f"Update username with: {username}")
@@ -399,10 +407,15 @@ class DraCorSnap:
     def _detect_docker_services(self) -> None:
         """Detect running stack services by image. Delegates to dracor_snap.compose.
 
-        Merges newly-detected services into ``self._services`` without
-        clobbering any registered manually via :meth:`set_service`.
+        Scoped to this instance's compose project (``self._name``) so two
+        stacks running side by side stay distinct. Merges newly-detected
+        services into ``self._services`` without clobbering any registered
+        manually via :meth:`set_service`.
         """
-        for name, svc in _compose.detect_services(self._api_major_version).items():
+        detected = _compose.detect_services(
+            self._api_major_version, project=_compose.project_name(self._name)
+        )
+        for name, svc in detected.items():
             if svc is not None:
                 self._services[name] = svc
 
@@ -417,7 +430,9 @@ class DraCorSnap:
             url (str, optional): URL of a compose file.
         """
         stack = _compose.project_name(self._name)
-        _compose.compose_up(stack, compose_file=compose_file, url=url)
+        _compose.compose_up(
+            stack, compose_file=compose_file, url=url, port_offset=self._port_offset
+        )
         if compose_file is not None:
             self._docker_compose_file = compose_file
 
