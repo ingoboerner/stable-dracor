@@ -25,7 +25,7 @@ def test_help_lists_all_commands(runner: CliRunner) -> None:
     assert result.exit_code == 0
     for cmd in (
         "up", "down", "status", "profiles", "list-corpora", "remove", "inspect", "bake",
-        "load", "load-from-repo", "load-from-api", "load-from-dir",
+        "restore", "load", "load-from-repo", "load-from-api", "load-from-dir",
     ):
         assert cmd in result.output
 
@@ -143,3 +143,22 @@ def test_bake_help_lists_options(runner: CliRunner) -> None:
     assert result.exit_code == 0
     for opt in ("--profile", "--platform", "--push", "--no-sanitize"):
         assert opt in result.output
+
+
+def test_restore_help_lists_options(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["restore", "--help"])
+    assert result.exit_code == 0
+    for opt in ("--profile", "--compose-file", "--no-verify"):
+        assert opt in result.output
+
+
+def test_restore_errors_on_unresolvable_source(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SOURCE that is neither a manifest file nor a labelled image fails cleanly."""
+    import dracor_snap.restore as restore
+
+    monkeypatch.setattr(restore, "get_labels_from_docker_image", lambda _img: {})
+    result = runner.invoke(main, ["restore", "no/such:image"])
+    assert result.exit_code != 0
+    assert "neither a manifest file nor a labelled" in result.output

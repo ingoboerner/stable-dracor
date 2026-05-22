@@ -42,6 +42,7 @@ from dracor_snap.github import latest_commit_hash as _gh_latest_commit_hash
 from dracor_snap.github import list_plays_in_repo as _gh_list_plays_in_repo
 from dracor_snap import corpus as _corpus
 from dracor_snap import bake as _bake
+from dracor_snap import restore as _restore
 from dracor_snap.registry import CorpusRegistry
 from dracor_snap._exist import ExistClient
 from dracor_snap.profiles import ProfileRegistry
@@ -104,9 +105,15 @@ class DraCorSnap:
         self._id = uuid.uuid4()
         logging.debug(f"Generated ID: {self._id}.")
 
-        # Create a system from a provided manifest
+        # A manifest can be supplied to rebuild a whole system later. It is
+        # stored, not acted on: constructing a client should not spin up
+        # Docker. Call restore_from_manifest() to actually build the system.
+        self._pending_manifest = manifest
         if manifest is not None:
-            logging.warning("Creating a system from a manifest is not implemented yet.")
+            logging.info(
+                "Manifest supplied — call .restore_from_manifest() to spin up "
+                "the stack and replay its corpora."
+            )
 
         if name is not None:
             logging.debug(f"Set name to: {name}")
@@ -1022,6 +1029,51 @@ class DraCorSnap:
             platforms=tuple(platforms),
             push=push,
             do_sanitize=sanitize,
+        )
+
+    def restore_from_manifest(self,
+                              manifest_source=None,
+                              *,
+                              profile_name: str = None,
+                              compose_file: str = None,
+                              verify: bool = True) -> dict:
+        """Rebuild this system from a manifest — the inverse of :meth:`bake`.
+
+        Spins up a fresh DraCor stack and replays every corpus load recorded
+        in the manifest, reconstructing the system. The manifest may be a
+        dict, a path to a manifest JSON file, or a baked image tag (its
+        ``org.dracor.manifest`` label is read). With no argument the manifest
+        passed to the constructor is used. See :mod:`dracor_snap.restore`.
+
+        Args:
+            manifest_source: A manifest dict, a manifest ``.json`` path, or a
+                baked image tag. Defaults to the constructor's ``manifest``.
+            profile_name: Stack profile for the fresh stack. Default: auto-
+                select the profile matching the manifest's api base-image.
+            compose_file: A compose file to use instead of a bundled profile.
+            verify: Verify the restored stack against the manifest afterwards.
+
+        Returns:
+            A report dict: ``manifest``, ``compose``, ``replay``, ``snap`` and
+            (when ``verify``) ``verification``.
+
+        Raises:
+            RestoreError: if no manifest is available, or the stack fails to
+                come up.
+        """
+        if manifest_source is None:
+            manifest_source = self._pending_manifest
+        if manifest_source is None:
+            raise _restore.RestoreError(
+                "no manifest given — pass one to restore_from_manifest() or to "
+                "the DraCorSnap(manifest=...) constructor"
+            )
+        return _restore.restore_system(
+            self,
+            manifest_source,
+            profile_name=profile_name,
+            compose_file=compose_file,
+            verify=verify,
         )
 
     def _corpus_exists(self, corpusname: str) -> bool:

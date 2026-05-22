@@ -7,7 +7,8 @@ library methods.
 Command groups mirror the library's usage shape (see the notebooks):
 stack lifecycle (`up`/`down`/`status`), corpus loading (`load from-api`/
 `from-repo`/`from-dir`), corpus management (`list-corpora`/`remove`),
-profiles, and image inspection (`inspect`). `bake` is a Phase-5 stub.
+profiles, image inspection (`inspect`), and the snapshot round-trip
+(`bake` -> a self-describing image, `restore` -> rebuild from a manifest).
 """
 
 from __future__ import annotations
@@ -417,6 +418,86 @@ def bake(tag: str, profile_name: str, platforms: tuple, push: bool, no_sanitize:
     click.echo(f"    manifest   {result['manifest_bytes']} bytes")
     click.echo("")
     click.echo(f"  inspect it:  dracor-snap inspect {tag}")
+
+
+# ---------------------------------------------------------------------
+# Restore — the inverse of bake
+# ---------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("source")
+@click.option("--profile", "profile_name", default=None,
+              help="Stack profile for the fresh stack. Default: auto-select from the manifest.")
+@click.option("--compose-file", "compose_file",
+              type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="Compose file to use instead of a bundled profile.")
+@click.option("--no-verify", is_flag=True,
+              help="Skip the post-restore verification pass.")
+def restore(source: str, profile_name: str | None,
+            compose_file: Path | None, no_verify: bool) -> None:
+    """Rebuild a DraCor system from a manifest — the inverse of `bake`.
+
+    SOURCE is a baked image tag OR a path to a manifest .json file. The stack
+    is rebuilt from fresh upstream images and every recorded corpus load is
+    replayed. Works from a shared manifest file alone — no image needed.
+    """
+    from dracor_snap.restore import RestoreError, system_from_manifest
+
+    try:
+        result = system_from_manifest(
+            source,
+            profile_name=profile_name,
+            compose_file=str(compose_file) if compose_file else None,
+            verify=not no_verify,
+        )
+    except RestoreError as e:
+        raise click.ClickException(str(e))
+
+    replay = result["replay"]
+    ok_sources = [s for s in replay["sources"] if s.get("ok")]
+    failed = [s for s in replay["sources"] if not s.get("ok")]
+    snap = result["snap"]
+
+    click.echo(banner())
+    if replay["ok"]:
+        click.secho("  system restored", fg="green")
+    else:
+        click.secho("  system restored with errors", fg="yellow")
+    click.echo(f"    frontend   {snap.frontend_url}")
+    click.echo(f"    API        {snap.api_base_url}")
+    click.echo(f"    sources    {len(ok_sources)} replayed"
+               + (f", {len(failed)} failed" if failed else ""))
+    for s in failed:
+        click.secho(
+            f"      ! {s['corpus']}/{s['source']}: {s.get('error', 'load errors')}",
+            fg="red",
+        )
+
+    verification = result.get("verification")
+    if verification:
+        if verification.get("error"):
+            click.secho(f"    verify     skipped — {verification['error']}", fg="yellow")
+        else:
+            click.echo(f"    verify     {'ok' if verification['ok'] else 'drift detected'}")
+            for name in verification.get("missing", []):
+                click.secho(f"      ! corpus {name} missing", fg="red")
+            for cname, pc in verification.get("play_counts", {}).items():
+                if not pc["match"]:
+                    click.secho(
+                        f"      ! {cname}: {pc['actual']} plays, "
+                        f"manifest says {pc['expected']}",
+                        fg="yellow",
+                    )
+            for cc in verification.get("commit_checks", []):
+                if not cc["match"]:
+                    click.secho(
+                        f"      ~ {cc['corpus']}: commit {cc['actual']} "
+                        f"!= manifest {cc['expected']}",
+                        fg="yellow",
+                    )
+    click.echo("")
+    click.echo("  next:  dracor-snap list-corpora  |  dracor-snap status")
 
 
 if __name__ == "__main__":  # pragma: no cover
