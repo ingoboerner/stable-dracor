@@ -168,11 +168,6 @@ class DraCorSnap:
 
         logging.info(f"Initialized new DraCorSnap instance: '{self._name}' (ID: {self._id}).")
 
-        if self._test_api_connection() is True:
-            logging.info(f"Local DraCor API is available at {self._api_base_url}.")
-        else:
-            logging.warning(f"Local DraCor API is not available at {self._api_base_url}.")
-
         # GitHub access token: explicit argument wins; otherwise fall back
         # to the GITHUB_TOKEN environment variable.
         if github_access_token is not None:
@@ -189,23 +184,12 @@ class DraCorSnap:
         # that never touch GitHub stay quiet.
         self._github_client = None
 
-        # Check for the Operation System. Will output a Warning if working on Windows ;)
-        self._check_operation_system()
-
-        # Check if Docker is installed. Will issue a warning if not
-        self._check_docker_installed()
-
-        # Docker services
-        # Initially assume, that there are no services running, but try to locate them in the next step
-        self._services = dict(
-            api=None,
-            frontend=None,
-            metrics=None,
-            triplestore=None
-        )
-
-        # Try to detect running docker services
-        self._detect_docker_services()
+        # Docker services and the OS / Docker-installed preflight checks are
+        # resolved lazily — see _ensure_services(). Constructing a DraCorSnap
+        # touches neither Docker nor the network, so a client can be built
+        # offline and is cheap to instantiate.
+        self._services = None
+        self._preflight_done = False
 
         # docker-compose file
         self._docker_compose_file = None
@@ -229,9 +213,11 @@ class DraCorSnap:
     def services(self) -> dict:
         """The detected stack services (api/frontend/metrics/triplestore).
 
-        Values are ``None`` for services not currently detected.
+        Detection runs lazily on first access (``docker ps``, scoped to this
+        instance's compose project); values are ``None`` for services not
+        currently detected.
         """
-        return self._services
+        return self._ensure_services()
 
     @property
     def _github(self) -> GitHubClient:
@@ -268,7 +254,7 @@ class DraCorSnap:
         manifest = dict(
             version="v1",
             system=self._prepare_system_metadata(),
-            services=self._services,
+            services=self.services,
             corpora=self._corpora
             )
 
@@ -304,8 +290,8 @@ class DraCorSnap:
 
         A non-2xx response or an unreachable host (both raised by ``api_get``
         as a ``requests.RequestException``) is surfaced as a ``ConnectionError``
-        — that is what ``_test_api_connection`` and ``_wait_for_api_connection``
-        retry on, since the eXist DB may still be booting.
+        — that is what ``_wait_for_api_connection`` retries on, since the
+        eXist DB may still be booting.
         """
         try:
             return self._api.get(**kwargs)
@@ -346,15 +332,6 @@ class DraCorSnap:
         """DELETE against the local instance."""
         logging.debug(kwargs)
         return self._api.delete(**kwargs)
-
-    def _test_api_connection(self):
-        """Test if local DraCor API is available."""
-        try:
-            self._api_get()
-            return True
-        except ConnectionError:
-            logging.debug("No API connection.")
-            return False
 
     def _github_api_get(self, api_call: str = None, url: str = None,
                          headers: dict = None, parse_json: bool = True, **kwargs):
@@ -404,6 +381,30 @@ class DraCorSnap:
         """List Docker containers. Delegates to dracor_snap.compose."""
         return _compose.list_containers(only_running=only_running)
 
+    #: Canonical service slots of a DraCor stack.
+    _SERVICE_SLOTS = ("api", "frontend", "metrics", "triplestore")
+
+    def _run_preflight_once(self) -> None:
+        """Run the OS + Docker-installed checks once, before the first Docker op.
+
+        Moved out of ``__init__`` so constructing a client is side-effect free;
+        the checks fire on the first operation that actually needs Docker.
+        """
+        if not self._preflight_done:
+            self._check_operation_system()
+            self._check_docker_installed()
+            self._preflight_done = True
+
+    def _ensure_services(self) -> dict:
+        """Return the service map, detecting running containers on first access.
+
+        Construction touches no Docker; the first read of :attr:`services`
+        (or any Docker operation) triggers detection.
+        """
+        if self._services is None:
+            self._detect_docker_services()
+        return self._services
+
     def _detect_docker_services(self) -> None:
         """Detect running stack services by image. Delegates to dracor_snap.compose.
 
@@ -412,6 +413,9 @@ class DraCorSnap:
         services into ``self._services`` without clobbering any registered
         manually via :meth:`set_service`.
         """
+        self._run_preflight_once()
+        if self._services is None:
+            self._services = {name: None for name in self._SERVICE_SLOTS}
         detected = _compose.detect_services(
             self._api_major_version, project=_compose.project_name(self._name)
         )
@@ -456,14 +460,14 @@ class DraCorSnap:
             logging.debug(f"Stopping container {container}.")
             return True
         if service is not None and container is None:
-            svc = self._services.get(service)
+            svc = self.services.get(service)
             if not svc:
                 logging.warning(f"Service '{service}' is not running.")
                 return False
             _compose.stop_container(svc["container"])
             logging.info(f"Stopping service '{service}' running as container {svc['container']}.")
             return True
-        stopped = _compose.stop_services(self._services)
+        stopped = _compose.stop_services(self.services)
         if stopped == 0:
             logging.warning("No running DraCor services detected — nothing to stop.")
         return stopped > 0
@@ -496,6 +500,9 @@ class DraCorSnap:
         """
         if name not in ["api", "frontend", "metrics", "triplestore"]:
             logging.warning(f"Registering a non-canonical service: {name}")
+
+        if self._services is None:
+            self._services = {slot: None for slot in self._SERVICE_SLOTS}
 
         if self._services[name] is None:
             self._services[name] = dict(container=container)
@@ -533,7 +540,7 @@ class DraCorSnap:
         Delegates to dracor_snap.compose. Returns the path written.
         """
         return _compose.write_compose_file(
-            self._services,
+            self.services,
             name=self._name,
             instance_id=str(self._id),
             file_name=file_name,
@@ -584,7 +591,8 @@ class DraCorSnap:
         Returns:
             Build metadata (tag, platforms, corpora, manifest size).
         """
-        api_svc = self._services.get("api") or {}
+        services_map = self.services
+        api_svc = services_map.get("api") or {}
         container = api_svc.get("container")
         if not container:
             raise _bake.BakeError("no running api container detected — is the stack up?")
@@ -600,7 +608,7 @@ class DraCorSnap:
             }
         }
         for name in ("frontend", "metrics", "triplestore"):
-            svc = self._services.get(name)
+            svc = services_map.get(name)
             if svc and svc.get("image"):
                 services[name] = {"image": svc["image"]}
 

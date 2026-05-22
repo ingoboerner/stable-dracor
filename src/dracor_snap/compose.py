@@ -74,9 +74,11 @@ def _detect_one(name: str, expected_image: str, containers: list) -> dict | None
     """Find the single running container whose image matches ``expected_image``."""
     matches = [c for c in containers if expected_image in c["Image"]]
     if not matches:
-        logging.warning(
-            "Could not detect a running Docker container derived from a %s image.",
-            expected_image,
+        # Best-effort detection — a missing service is normal (the stack may
+        # be down, or this service simply absent). The caller reports the
+        # overall conclusion; no need to warn per service.
+        logging.debug(
+            "No running Docker container derived from a %s image.", expected_image
         )
         return None
     if len(matches) > 1:

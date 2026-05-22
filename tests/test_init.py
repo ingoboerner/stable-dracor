@@ -1,8 +1,9 @@
-"""Characterize DraCorSnap.__init__ default config.
+"""DraCorSnap.__init__ — pure construction.
 
-The constructor probes Docker and the API; both are mocked. We're locking
-in current behaviour for Phase 2 — not endorsing the design of doing
-side-effectful probes from __init__ (that's Phase 2's first target).
+Constructing a DraCorSnap is side-effect free: it touches neither Docker
+nor the network. Docker probing and API access happen lazily, on the first
+operation that needs them — so a client can be built offline and is cheap
+to instantiate.
 """
 
 from __future__ import annotations
@@ -11,8 +12,8 @@ import pytest
 
 
 @pytest.fixture
-def DraCorSnap(mock_subprocess, offline_api):  # noqa: N802 — pytest fixtures are conventionally lowercase
-    """Import DraCorSnap with subprocess + network mocked out."""
+def DraCorSnap():  # noqa: N802 — pytest fixtures are conventionally lowercase
+    """Import the DraCorSnap class. Construction needs no mocks — it is pure."""
     from dracor_snap import DraCorSnap as _Cls
 
     return _Cls
@@ -67,11 +68,18 @@ def test_init_generates_uuid(DraCorSnap) -> None:
     assert isinstance(client._id, uuid.UUID)
 
 
-def test_init_runs_docker_version_check(DraCorSnap, mock_subprocess) -> None:
-    """The constructor calls `docker --version` as part of __check_docker_installed."""
+def test_init_does_no_docker_probe(DraCorSnap, mock_subprocess) -> None:
+    """Construction touches no subprocess — no Docker probe until it's needed."""
     DraCorSnap()
-    docker_version_calls = [c for c in mock_subprocess if c.args[:2] == ["docker", "--version"]]
-    assert len(docker_version_calls) >= 1
+    assert mock_subprocess == []
+
+
+def test_services_detection_is_lazy(DraCorSnap, mock_subprocess) -> None:
+    """`docker ps` runs on first access to .services, not at construction."""
+    client = DraCorSnap()
+    assert mock_subprocess == []  # nothing yet
+    _ = client.services  # first access triggers detection
+    assert any(c.args[:2] == ["docker", "ps"] for c in mock_subprocess)
 
 
 def test_stabledracor_alias_is_dracorsnap() -> None:

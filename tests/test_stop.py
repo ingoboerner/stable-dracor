@@ -22,8 +22,8 @@ def test_stop_returns_false_when_no_services_detected(snap) -> None:
 
 
 def test_stop_stops_every_detected_service(snap, mock_subprocess) -> None:
-    snap._services["api"] = {"container": "api123"}
-    snap._services["fuseki"] = {"container": "fus456"}
+    snap.set_service("api", "api123")
+    snap.set_service("triplestore", "fus456")
 
     assert snap.stop() is True
 
@@ -33,8 +33,8 @@ def test_stop_stops_every_detected_service(snap, mock_subprocess) -> None:
 
 
 def test_stop_tolerates_undetected_services(snap) -> None:
-    # Only one service detected; the others are None — must not crash.
-    snap._services["api"] = {"container": "api123"}
+    # Only one service registered; the others are None — must not crash.
+    snap.set_service("api", "api123")
     assert snap.stop() is True
 
 
