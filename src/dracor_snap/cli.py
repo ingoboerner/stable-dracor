@@ -372,15 +372,51 @@ def inspect(image: str) -> None:
 
 
 # ---------------------------------------------------------------------
-# Phase 5 stub
+# Bake
 # ---------------------------------------------------------------------
 
 
 @main.command()
 @click.argument("tag")
-def bake(tag: str) -> None:
-    """Bake the running stack into a published Docker image. (Phase 5)"""
-    raise click.UsageError("not yet implemented — Phase 5")
+@click.option("--profile", "profile_name", default="latest", show_default=True,
+              help="Stack profile for the image's bundled runtime compose.")
+@click.option("--platform", "platforms", multiple=True,
+              default=["linux/amd64", "linux/arm64"], show_default=True,
+              help="Target platform(s) for a --push build (repeatable).")
+@click.option("--push/--no-push", default=False, show_default=True,
+              help="Push a multi-arch image, or build a local single-arch one.")
+@click.option("--no-sanitize", is_flag=True,
+              help="Skip the pre-bake sanitisation pass (not recommended).")
+def bake(tag: str, profile_name: str, platforms: tuple, push: bool, no_sanitize: bool) -> None:
+    """Bake the running stack into a self-describing, reproducible image.
+
+    Sanitises the eXist data dir, captures per-corpus provenance, and builds
+    the image with `docker buildx` — the provenance manifest is embedded in
+    the image's Docker labels.
+    """
+    from dracor_snap import DraCorSnap
+    from dracor_snap.bake import BakeError
+
+    client = DraCorSnap()
+    try:
+        result = client.bake(
+            tag,
+            profile_name=profile_name,
+            platforms=platforms,
+            push=push,
+            sanitize=not no_sanitize,
+        )
+    except BakeError as e:
+        raise click.ClickException(str(e))
+
+    click.echo(banner())
+    verb = "baked + pushed" if result["pushed"] else "baked (local)"
+    click.secho(f"  {verb}: {tag}", fg="green")
+    click.echo(f"    corpora    {', '.join(result['corpora']) or '(none)'}")
+    click.echo(f"    platforms  {', '.join(result['platforms'])}")
+    click.echo(f"    manifest   {result['manifest_bytes']} bytes")
+    click.echo("")
+    click.echo(f"  inspect it:  dracor-snap inspect {tag}")
 
 
 if __name__ == "__main__":  # pragma: no cover

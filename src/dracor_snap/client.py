@@ -41,7 +41,10 @@ from dracor_snap.github import GitHubClient
 from dracor_snap.github import latest_commit_hash as _gh_latest_commit_hash
 from dracor_snap.github import list_plays_in_repo as _gh_list_plays_in_repo
 from dracor_snap import corpus as _corpus
+from dracor_snap import bake as _bake
 from dracor_snap.registry import CorpusRegistry
+from dracor_snap._exist import ExistClient
+from dracor_snap.profiles import ProfileRegistry
 from dracor_snap.images import (
     get_labels_from_docker_image,
     list_docker_images,
@@ -952,6 +955,74 @@ class DraCorSnap:
         at least a ``name`` field (and ``title``, ``metrics`` if available).
         """
         return self._api_get(method="corpora")
+
+    def _exist_client(self) -> ExistClient:
+        """Build an :class:`~dracor_snap._exist.ExistClient` for this stack's
+        eXist-db server (port 8080) — used by the bake-time sanitisation pass."""
+        from urllib.parse import urlparse
+
+        host = urlparse(self._api_base_url).hostname or "localhost"
+        return ExistClient(f"http://{host}:8080/exist", self._username, self._password)
+
+    def bake(self,
+             tag: str,
+             *,
+             profile_name: str = "latest",
+             platforms=("linux/amd64", "linux/arm64"),
+             push: bool = False,
+             sanitize: bool = True) -> dict:
+        """Bake the running stack into a self-describing, reproducible image.
+
+        Sanitises the eXist data dir, captures per-corpus provenance,
+        assembles the manifest, and builds the image with ``docker buildx``.
+        The provenance manifest is embedded in the image's Docker labels.
+        See :mod:`dracor_snap.bake`.
+
+        Args:
+            tag: Image tag to build (e.g. ``me/my-dracor:v1``).
+            profile_name: Stack profile for the image's bundled runtime compose.
+            platforms: Target platforms for a ``push`` build.
+            push: Push a multi-arch image, or build a local single-arch one.
+            sanitize: Run the pre-bake sanitisation pass (recommended).
+
+        Returns:
+            Build metadata (tag, platforms, corpora, manifest size).
+        """
+        api_svc = self._services.get("api") or {}
+        container = api_svc.get("container")
+        if not container:
+            raise _bake.BakeError("no running api container detected — is the stack up?")
+        base_image = api_svc.get("image") or "dracor/api:1.3.0"
+
+        api_info = self.get_api_info()
+        services = {
+            "api": {
+                "image": tag,
+                "base-image": base_image,
+                "version": api_info.get("version", ""),
+                "existdb": api_info.get("existdb", ""),
+            }
+        }
+        for name in ("frontend", "metrics", "triplestore"):
+            svc = self._services.get(name)
+            if svc and svc.get("image"):
+                services[name] = {"image": svc["image"]}
+
+        return _bake.bake_image(
+            tag=tag,
+            api=self._api,
+            exist=self._exist_client(),
+            container=container,
+            base_image=base_image,
+            services=services,
+            profile=ProfileRegistry().load(profile_name),
+            system_name=self._name or "dracor-snap snapshot",
+            system_description=self._description
+            or "A DraCor snapshot baked with dracor-snap.",
+            platforms=tuple(platforms),
+            push=push,
+            do_sanitize=sanitize,
+        )
 
     def _corpus_exists(self, corpusname: str) -> bool:
         """Helper function to check if a corpus exists.

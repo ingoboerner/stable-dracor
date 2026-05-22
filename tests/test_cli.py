@@ -138,7 +138,8 @@ def test_inspect_errors_on_unlabelled_image(runner: CliRunner, monkeypatch: pyte
     assert "no labels" in result.output.lower()
 
 
-def test_bake_signals_phase5(runner: CliRunner) -> None:
-    result = runner.invoke(main, ["bake", "mytag"])
-    assert result.exit_code != 0
-    assert "phase 5" in result.output.lower()
+def test_bake_help_lists_options(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["bake", "--help"])
+    assert result.exit_code == 0
+    for opt in ("--profile", "--platform", "--push", "--no-sanitize"):
+        assert opt in result.output
