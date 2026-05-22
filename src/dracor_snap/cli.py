@@ -131,8 +131,10 @@ def down() -> None:
     from dracor_snap import DraCorSnap
 
     client = DraCorSnap()
-    client.stop()
-    click.echo("stack stopped")
+    if client.stop():
+        click.echo("stack stopped")
+    else:
+        click.echo("no running DraCor stack found")
 
 
 # ---------------------------------------------------------------------

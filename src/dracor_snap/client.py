@@ -634,35 +634,46 @@ class DraCorSnap:
         """Helper Function to stop a single Docker container identified by its ID"""
         stop_operation = subprocess.run(["docker", "stop", f"{container_id}"])
 
-    def _stop_docker_stack(self):
-        """Helper function to stop the whole docker stack
-        docker compose -f {compose_file} stop does not work – maybe because of the containers
-        running in detached mode, therefore we stop all containers in self._services..
-        TODO: this should maybe return a status
+    def _stop_docker_stack(self) -> int:
+        """Stop every detected service container. Returns the number stopped.
+
+        Works off the services detected in ``__init__`` (``_detect_docker_services``),
+        so it does not need a compose file — a freshly constructed instance
+        (as the CLI builds for ``down``) can still stop a running stack.
         """
-        for key in self._services.keys():
-            container = self._services[key]["container"]
-            self._stop_docker_container_by_id(container)
-            logging.info(f"Stopped container '{container}'.")
+        stopped = 0
+        for name, svc in self._services.items():
+            if not svc or "container" not in svc:
+                continue
+            self._stop_docker_container_by_id(svc["container"])
+            logging.info(f"Stopped {name} container '{svc['container']}'.")
+            stopped += 1
+        return stopped
 
     def stop(self,
              container: str = None,
              service: str = None
-             ):
-        """Stop the whole stack (if no container ID supplied; or a single container)"""
+             ) -> bool:
+        """Stop the whole stack, or a single container/service.
+
+        Returns True if anything was stopped.
+        """
         if container is not None and service is None:
             self._stop_docker_container_by_id(container)
             logging.debug(f"Stopping container {container}.")
-        elif service is not None and container is None:
-            container = self._services[service]["container"]
-            self._stop_docker_container_by_id(container)
-            logging.info(f"Stopping service '{service}' running as container {container}.")
-        else:
-            if self._docker_compose_file is not None:
-                logging.debug("Stopping all services.")
-                self._stop_docker_stack()
-            else:
-                logging.warning("Can not stop stack. No compose file is set.")
+            return True
+        if service is not None and container is None:
+            svc = self._services.get(service)
+            if not svc:
+                logging.warning(f"Service '{service}' is not running.")
+                return False
+            self._stop_docker_container_by_id(svc["container"])
+            logging.info(f"Stopping service '{service}' running as container {svc['container']}.")
+            return True
+        stopped = self._stop_docker_stack()
+        if stopped == 0:
+            logging.warning("No running DraCor services detected — nothing to stop.")
+        return stopped > 0
 
     def set_service(self,
                     name: str,
