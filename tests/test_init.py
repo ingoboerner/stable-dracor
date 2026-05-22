@@ -21,30 +21,30 @@ def DraCorSnap(mock_subprocess, offline_api):  # noqa: N802 — pytest fixtures 
 def test_init_defaults(DraCorSnap) -> None:
     """Constructing with no args picks expected defaults."""
     client = DraCorSnap()
-    # Private name-mangled attrs — necessary to reach in until Phase 2.
-    assert client._DraCorSnap__api_base_url == "http://localhost:8088/api/v1/"
-    assert client._DraCorSnap__username == "admin"
-    assert client._DraCorSnap__password == ""
-    assert client._DraCorSnap__api_major_version == "v1"
-    assert client._DraCorSnap__name is None
-    assert client._DraCorSnap__description is None
+    # Private attrs (single-underscore as of Phase 2).
+    assert client._api_base_url == "http://localhost:8088/api/v1/"
+    assert client._username == "admin"
+    assert client._password == ""
+    assert client._api_major_version == "v1"
+    assert client._name is None
+    assert client._description is None
 
 
 def test_init_v0_uses_legacy_base(DraCorSnap) -> None:
     client = DraCorSnap(api_major_version="v0")
-    assert client._DraCorSnap__api_base_url == "http://localhost:8088/api/"
+    assert client._api_base_url == "http://localhost:8088/api/"
 
 
 def test_init_name_and_description(DraCorSnap) -> None:
     client = DraCorSnap(name="local-x", description="test stack")
-    assert client._DraCorSnap__name == "local-x"
-    assert client._DraCorSnap__description == "test stack"
+    assert client._name == "local-x"
+    assert client._description == "test stack"
 
 
 def test_init_explicit_credentials(DraCorSnap) -> None:
     client = DraCorSnap(username="alice", password="hunter2")
-    assert client._DraCorSnap__username == "alice"
-    assert client._DraCorSnap__password == "hunter2"
+    assert client._username == "alice"
+    assert client._password == "hunter2"
 
 
 def test_init_generates_uuid(DraCorSnap) -> None:
@@ -52,7 +52,7 @@ def test_init_generates_uuid(DraCorSnap) -> None:
 
     client = DraCorSnap()
     # Should be a uuid.UUID instance, not a string (current behaviour).
-    assert isinstance(client._DraCorSnap__id, uuid.UUID)
+    assert isinstance(client._id, uuid.UUID)
 
 
 def test_init_runs_docker_version_check(DraCorSnap, mock_subprocess) -> None:

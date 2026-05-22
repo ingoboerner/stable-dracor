@@ -1,4 +1,9 @@
-"""Client to manage a local Docker-based instance of DraCor"""
+"""Orchestrator class for a local DraCor stack — the public entry point.
+
+Phase 2 (in progress): pieces are being extracted into focused sibling
+modules (`api.py`, `_preflight.py`, `manifest.py`, `github.py`, `images.py`).
+This file is shrinking accordingly.
+"""
 
 import requests, json
 from requests.auth import HTTPBasicAuth
@@ -15,281 +20,30 @@ from datetime import datetime
 import time
 import hashlib
 
-
-def construct_request_url(
-    api_base_url: str = "https://dracor.org/api/v1/",
-    api_major_version: str = "v1", 
-    corpusname: str = None,
-    playname: str = None,
-    method: str = None):
-    """Construct the request url
-
-    Args:
-        api_base_url (str, optional): Base URL of the DraCor API.
-        api_major_version (str, optional): Major version of the DraCor API. Defaults to "v1".
-        corpusname (str, optional): Identifier of corpus 'corpusname'.
-        playname (str, optional): Identifier of play 'playname'.
-        method (str, optional): API method, e.g. "tei", "cast", ...
-    """
-
-    if api_base_url.endswith("/"):
-        pass
-    else:
-        api_base_url = api_base_url + "/"
-    
-    # v0 had "play" in the endpoint urls, v1 onwards will have "plays"
-    if api_major_version == "v0":
-        plays_placeholder = "play"
-    elif api_major_version == "v1":
-        # this changed to plural in v1
-        plays_placeholder = "plays"
-    else:
-        # default try with v1
-        plays_placeholder = "plays"
-
-    if corpusname and playname:
-        if method:
-            request_url = f"{api_base_url}corpora/{corpusname}/{plays_placeholder}/{playname}/{method}"
-        else:
-            request_url = f"{api_base_url}corpora/{corpusname}/{plays_placeholder}/{playname}"
-    elif corpusname and not playname:
-        if method:
-            request_url = f"{api_base_url}corpora/{corpusname}/{method}"
-        else:
-            request_url = f"{api_base_url}corpora/{corpusname}"
-    elif method and not corpusname and not playname:
-        request_url = f"{api_base_url}{method}"
-    else:
-        request_url = f"{api_base_url}info"
-
-    return request_url
-
-
-def api_get(
-        api_base_url: str = "https://dracor.org/api/v1/",
-        api_major_version: str = "v1",
-        corpusname: str = None,
-        playname: str = None,
-        method: str = None,
-        parse_json: bool = True):
-    """Send GET request to a DraCor API
-
-    Args:
-        api_base_url (str, optional): Base URL of the DraCor API.
-        api_major_version (str, optional): Major version of the DraCor API. Defaults to "v1"
-        corpusname (str, optional): Identifier of corpus 'corpusname'.
-        playname (str, optional): Identifier of play 'playname'.
-        method (str, optional): API method, e.g. "tei", "cast", ...
-        parse_json (bool, optiona): Parse the result as JSON. Defaults to True.
-
-    """
-    request_url = construct_request_url(api_base_url=api_base_url,
-                                        api_major_version=api_major_version,
-                                        corpusname=corpusname,
-                                        playname=playname,
-                                        method=method)
-
-    logging.debug(f"Will send GET request to: {request_url}")
-
-    r = requests.get(request_url)
-
-    assert r.status_code == 200, "Request was not successful. Server returned status code: " + str(r.status_code)
-
-    if method == "tei":
-        logging.debug("Requested TEI-XML, encoded in UTF-8.")
-        return r.text.encode("utf-8")
-    elif parse_json is True:
-        json_data = json.loads(r.text)
-        logging.debug("Parsed response to JSON.")
-        return json_data
-    else:
-        logging.debug("Return data as is.")
-        return r.text
-
-
-def api_post(
-        data,
-        api_base_url: str = "https://dracor.org/api/v1/",
-        api_major_version: str = "v1",
-        corpusname: str = None,
-        playname: str = None,
-        method: str = None,
-        username: str = "admin",
-        password: str = "",
-        headers: dict = None,
-        payload_format: str = "json"):
-    """Send POST request to a DraCor API
-
-    Args:
-        data: Data to include in the body of the POST request.
-        api_base_url (str, optional): Base URL of the DraCor API.
-        api_major_version (str, optional): Major Version of the DraCor API. Defaults to "v1"
-        corpusname (str, optional): Identifier of corpus 'corpusname'.
-        playname (str, optional): Identifier of play 'playname'.
-        method (str, optional): API method, e.g. "tei", "cast", ...
-        username (str, optional): Username of a user with write access. Defaults to "admin"
-        password (str, optional): Password. Defaults to empty string ""
-        headers (str, optional): Headers to include in the POST request
-        payload_format (str, optional): Format of the payload. Defaults to "json".
-    """
-    request_url = construct_request_url(api_base_url=api_base_url,
-                                        api_major_version=api_major_version,
-                                        corpusname=corpusname,
-                                        playname=playname,
-                                        method=method)
-
-    logging.debug(f"Will send POST request to: {request_url}")
-
-    if username is not None and password is not None:
-        logging.debug("Username and Password are set.")
-        credentials = HTTPBasicAuth(username, password)
-    else:
-        logging.debug("Username and Password are NOT set.")
-        credentials = None
-
-    if data and headers and credentials:
-        logging.debug("Send POST request with data, headers and credentials.")
-        if payload_format == "json":
-            r = requests.post(request_url, json=data, headers=headers, auth=credentials)
-        else:
-            r = requests.post(request_url, data=data, headers=headers, auth=credentials)
-        logging.debug(f"Executed POST request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    elif data and credentials and not headers:
-        logging.debug("Send POST request with data and credentials, not headers.")
-        if payload_format == "json":
-            r = requests.post(request_url, json=data, auth=credentials)
-        else:
-            r = requests.post(request_url, data=data, auth=credentials)
-        logging.debug(f"Executed POST request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    elif data and headers and not credentials:
-        logging.debug("Send POST request with data and headers, no credentials.")
-        if payload_format == "json":
-            r = requests.post(request_url, json=data, headers=headers)
-        else:
-            r = requests.post(request_url, data=data, headers=headers)
-        logging.debug(f"Executed POST request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    else:
-        logging.debug("Send POST request without anything, only request url.")
-        r = requests.post(request_url)
-        return r.status_code
-
-
-def api_put(data,
-        api_base_url: str = "https://dracor.org/api/v1/",
-        api_major_version: str = "v1",
-        corpusname: str = None,
-        playname: str = None,
-        method: str = None,
-        username: str = "admin",
-        password: str = "",
-        headers: dict = None):
-    """Send PUT request to a DraCor API
-
-        Args:
-            data: Data to include in the body of the POST request.
-            api_base_url (str, optional): Base URL of the DraCor API.
-            api_major_version (str, optional): Major version of the DraCor API. Defaults to "v1"
-            corpusname (str, optional): Identifier of corpus 'corpusname'.
-            playname (str, optional): Identifier of play 'playname'.
-            method (str, optional): API method, e.g. "tei", "cast", ...
-            username (str, optional): Username of a user with write access. Defaults to "admin"
-            password (str, optional): Password. Defaults to empty string
-            headers (dict, optional): HTTP headers to send with the request""
-        """
-    logging.debug(f"API Major version is: {api_major_version}")
-    request_url = construct_request_url(api_base_url=api_base_url,
-                                        api_major_version=api_major_version,
-                                        corpusname=corpusname,
-                                        playname=playname,
-                                        method=method)
-
-    logging.debug(f"Will send PUT request to: {request_url}")
-
-    if username is not None and password is not None:
-        logging.debug("Credentials are provided.")
-        credentials = HTTPBasicAuth(username, password)
-    else:
-        logging.debug("Credentials are not provided.")
-        credentials = None
-
-    if data and headers and credentials:
-        r = requests.put(request_url, data=data, headers=headers, auth=credentials)
-        logging.debug(f"Executed PUT request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    elif data and credentials and not headers:
-        r = requests.put(request_url, data=data, auth=credentials)
-        logging.debug(f"Executed PUT request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    elif data and headers and not credentials:
-        r = requests.put(request_url, data=data, headers=headers)
-        logging.debug(f"Executed PUT request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-    else:
-        r = requests.put(request_url)
-        logging.debug(f"Executed PUT request. Server returned status code: {str(r.status_code)}")
-        return r.status_code
-
-
-def api_delete(
-        api_base_url: str = "https://dracor.org/api/v1/",
-        api_major_version: str = "v1",
-        corpusname: str = None,
-        playname: str = None,
-        method: str = None,
-        username: str = "admin",
-        password: str = "",
-        headers: dict = None):
-    """Set DELETE request to a DraCor API
-
-    Args:
-        api_base_url (str, optional): Base URL of the DraCor API.
-        api_major_version (str, optional): Major version of the DraCor API. Defaults to "v1".
-        corpusname (str, optional): Identifier of corpus 'corpusname'.
-        playname (str, optional): Identifier of play 'playname'.
-        method (str, optional): API method, e.g. "tei", "cast", ...
-        username (str, optional): Username of a user with write access. Defaults to "admin"
-        password (str, optional): Password. Defaults to empty string
-        headers (dict, optional): HTTP headers to send with the request""
-    """
-    request_url = construct_request_url(api_base_url=api_base_url,
-                                        api_major_version=api_major_version,
-                                        corpusname=corpusname,
-                                        playname=playname,
-                                        method=method)
-
-    logging.debug(f"Will send DELETE request to: {request_url}")
-
-    if username is not None and password is not None:
-        logging.debug("Credentials are provided.")
-        credentials = HTTPBasicAuth(username, password)
-    else:
-        logging.debug("Credentials are not provided.")
-        credentials = None
-
-    if credentials and headers:
-        r = requests.delete(request_url, headers=headers, auth=credentials)
-        logging.debug(f"Executed DELETE request including headers and credentials. "
-                      f"Server returned status code: {str(r.status_code)}")
-        return r.status_code
-    elif credentials and not headers:
-        r = requests.delete(request_url, auth=credentials)
-        logging.debug(f"Executed DELETE request including credentials, but no headers. "
-                      f"Server returned status code: {str(r.status_code)}")
-        return r.status_code
-    else:
-        r = requests.delete(request_url)
-        logging.debug(f"Executed DELETE request (no headers, no credentials). "
-                      f"Server returned status code: {str(r.status_code)}")
-        return r.status_code
+# Re-export the API helpers so `from dracor_snap.client import api_get`
+# (legacy import path) keeps working while consumers migrate to
+# `from dracor_snap.api import api_get`.
+from dracor_snap.api import (
+    DraCorApi,
+    api_delete,
+    api_get,
+    api_post,
+    api_put,
+    construct_request_url,
+)
+from dracor_snap._preflight import check_docker_installed, check_operation_system
+from dracor_snap.manifest import (
+    format_labels_for_docker_commit,
+    labels_to_manifest,
+    manifest_to_labels,
+)
+from dracor_snap.github import GitHubClient
+from dracor_snap.github import latest_commit_hash as _gh_latest_commit_hash
+from dracor_snap.github import list_plays_in_repo as _gh_list_plays_in_repo
+from dracor_snap.images import (
+    get_labels_from_docker_image,
+    list_docker_images,
+)
 
 
 """
@@ -342,8 +96,8 @@ class DraCorSnap:
         """
 
         # Set a uuid
-        self.__id = uuid.uuid4()
-        logging.debug(f"Generated ID: {self.__id}.")
+        self._id = uuid.uuid4()
+        logging.debug(f"Generated ID: {self._id}.")
 
         # Create a system from a provided manifest
         if manifest is not None:
@@ -351,71 +105,84 @@ class DraCorSnap:
 
         if name is not None:
             logging.debug(f"Set name to: {name}")
-            self.__name = name
+            self._name = name
         else:
-            self.__name = None
+            self._name = None
 
         if description is not None:
             logging.debug(f"Set description to: {name}")
-            self.__description = description
+            self._description = description
         else:
-            self.__description = None
+            self._description = None
 
         if api_major_version is not None:
-            self.__api_major_version = api_major_version
+            self._api_major_version = api_major_version
         else:
-            self.__api_major_version = "v1"
+            self._api_major_version = "v1"
 
         if api_base_url is not None:
             logging.debug(f"Update api_base_url with: {api_base_url}")
-            self.__api_base_url = api_base_url
+            self._api_base_url = api_base_url
         else:
-            if self.__api_major_version == "v1":
-                self.__api_base_url = "http://localhost:8088/api/v1/"
-            elif self.__api_major_version == "v0":
+            if self._api_major_version == "v1":
+                self._api_base_url = "http://localhost:8088/api/v1/"
+            elif self._api_major_version == "v0":
                 # this currently works as fallback. Might have to change that here if the default behaviour changes
-                self.__api_base_url = "http://localhost:8088/api/"
+                self._api_base_url = "http://localhost:8088/api/"
             else:
                 # this fallback is experimental
-                self.__api_base_url = f"http://localhost:8088/{self.__api_major_version}/"
+                self._api_base_url = f"http://localhost:8088/{self._api_major_version}/"
 
         if username is not None:
             logging.debug(f"Update username with: {username}")
-            self.__username = username
+            self._username = username
         else:
             logging.debug("Using default username 'admin'.")
-            self.__username = "admin"
+            self._username = "admin"
 
         if password is not None:
             logging.debug(f"Update password with ****")
-            self.__password = password
+            self._password = password
         else:
             logging.debug("Using default password: ''.")
-            self.__password = ""
+            self._password = ""
 
-        logging.info(f"Initialized new DraCorSnap instance: '{self.__name}' (ID: {self.__id}).")
+        # HTTP client bundling base URL + auth + major version. Internal
+        # methods (_api_get/post/put/delete) delegate to this; external
+        # callers that want raw access can use `snap._api.get(...)` etc.
+        self._api = DraCorApi(
+            base_url=self._api_base_url,
+            major_version=self._api_major_version,
+            username=self._username,
+            password=self._password,
+        )
 
-        if self.__test_api_connection() is True:
-            logging.info(f"Local DraCor API is available at {self.__api_base_url}.")
+        logging.info(f"Initialized new DraCorSnap instance: '{self._name}' (ID: {self._id}).")
+
+        if self._test_api_connection() is True:
+            logging.info(f"Local DraCor API is available at {self._api_base_url}.")
         else:
-            logging.warning(f"Local DraCor API is not available at {self.__api_base_url}.")
+            logging.warning(f"Local DraCor API is not available at {self._api_base_url}.")
 
         if github_access_token is not None:
-            self.__github_access_token = github_access_token
+            self._github_access_token = github_access_token
         else:
-            self.__github_access_token = None
+            self._github_access_token = None
             logging.warning("Personal GitHub Access Token is not supplied. Requests to the GitHub API might be affected"
                             " by rate limiting.")
 
+        # GitHub API client (corpus loading from repos). Owns the access token.
+        self._github = GitHubClient(self._github_access_token)
+
         # Check for the Operation System. Will output a Warning if working on Windows ;)
-        self.__check_operation_system()
+        self._check_operation_system()
 
         # Check if Docker is installed. Will issue a warning if not
-        self.__check_docker_installed()
+        self._check_docker_installed()
 
         # Docker services
         # Initially assume, that there are no services running, but try to locate them in the next step
-        self.__services = dict(
+        self._services = dict(
             api=None,
             frontend=None,
             metrics=None,
@@ -423,29 +190,29 @@ class DraCorSnap:
         )
 
         # Try to detect running docker services
-        self.__detect_docker_services()
+        self._detect_docker_services()
 
         # List of images to push to dockerhub when calling the method
-        self.__images_to_be_pushed = []
+        self._images_to_be_pushed = []
 
         # docker-compose file
-        self.__docker_compose_file = None
+        self._docker_compose_file = None
 
         # Metadata on loaded corpora
-        self.__corpora = {}
+        self._corpora = {}
 
-    def __prepare_system_metadata(self) -> dict:
+    def _prepare_system_metadata(self) -> dict:
         """Helper funtion to prepare metadata on running system"""
 
         metadata = dict(
-            id=str(self.__id)
+            id=str(self._id)
         )
 
-        if self.__name:
-            metadata["name"] = self.__name
+        if self._name:
+            metadata["name"] = self._name
 
-        if self.__description:
-            metadata["description"] = self.__description
+        if self._description:
+            metadata["description"] = self._description
 
         now = datetime.now()
         metadata["timestamp"] = now.isoformat()
@@ -457,24 +224,24 @@ class DraCorSnap:
 
         manifest = dict(
             version="v1",
-            system=self.__prepare_system_metadata(),
-            services=self.__services,
-            corpora=self.__corpora
+            system=self._prepare_system_metadata(),
+            services=self._services,
+            corpora=self._corpora
             )
 
         # Add additional information to the api service
         api_info = self.get_api_info()
         if "version" in api_info:
-            if "api" in self.__services:
+            if "api" in self._services:
                 manifest["services"]["api"]["version"] = api_info["version"]
 
         if "existdb" in api_info:
-            if "api" in self.__services:
+            if "api" in self._services:
                 manifest["services"]["api"]["existdb"] = api_info["existdb"]
 
         # add number of plays to corpora
         try:
-            corpora_metrics = self.__get_corpora_metrics_for_manifest()
+            corpora_metrics = self._get_corpora_metrics_for_manifest()
         except:
             logging.debug("Retrieving metrics of corpora failed.")
             corpora_metrics = dict()
@@ -489,18 +256,19 @@ class DraCorSnap:
 
         return manifest
 
-    def __api_get(self, **kwargs):
-        """Send GET request to running local instance. Uses the function api_get, but overrides api_base_url
-        with the URL of the local instance"""
+    def _api_get(self, **kwargs):
+        """GET against the local instance. Translates the legacy AssertionError
+        (raised by api_get on non-200) into ConnectionError, since that's what
+        _test_api_connection and _wait_for_api_connection catch.
+        Phase 4 will replace with HTTPError from response.raise_for_status."""
         try:
-            result = api_get(api_base_url=self.__api_base_url, api_major_version=self.__api_major_version, **kwargs)
-            return result
+            return self._api.get(**kwargs)
         except AssertionError as err:
-            # This is probably because the eXist-DB is not ready; it returns status code 502
+            # eXist-DB might not be ready yet (502).
             logging.debug(f"Caught exception: {str(err)}.")
             raise ConnectionError("Can not establish connection.")
 
-    def __wait_for_api_connection(self, max_retries: int = 10) -> bool:
+    def _wait_for_api_connection(self, max_retries: int = 10) -> bool:
         """Helper function to periodically check connection to DraCor API"""
         connection = False
         attempts = max_retries
@@ -519,258 +287,58 @@ class DraCorSnap:
 
         return True
 
-    def __api_post(self, data, **kwargs):
-        """Send POST request to running local instance. Uses the function api_post, but overrides api_base_url
-        with the URL of the local instance
-
-        Args:
-            data: Payload to include in body
-
-        """
-
+    def _api_post(self, data, **kwargs):
+        """POST against the local instance."""
         logging.debug(kwargs)
-        return api_post(data, 
-                        api_base_url=self.__api_base_url, 
-                        api_major_version=self.__api_major_version, 
-                        **kwargs)
+        return self._api.post(data, **kwargs)
 
-    def __api_put(self, data, **kwargs):
-        """Send PUT request to running local instance. Uses the function api_put, but overrides api_base_url
-        with the URL of the local instance
-
-        Args:
-            data: Payload to include in body
-        """
+    def _api_put(self, data, **kwargs):
+        """PUT against the local instance."""
         logging.debug(kwargs)
-        return api_put(data, 
-                       api_base_url=self.__api_base_url,
-                       api_major_version=self.__api_major_version, 
-                       **kwargs)
+        return self._api.put(data, **kwargs)
 
-    def __api_delete(self, **kwargs):
-        """Send DELETE request to running local instance. Uses the function api_delete, but overrides api_base_url
-        with the URL of the local instance
-        """
+    def _api_delete(self, **kwargs):
+        """DELETE against the local instance."""
         logging.debug(kwargs)
-        return api_delete(api_base_url=self.__api_base_url, 
-                          api_major_version=self.__api_major_version, 
-                          **kwargs)
+        return self._api.delete(**kwargs)
 
-    def __test_api_connection(self):
+    def _test_api_connection(self):
         """Test if local DraCor API is available."""
         try:
-            self.__api_get()
+            self._api_get()
             return True
         except ConnectionError:
             logging.debug("No API connection.")
             return False
 
-    def __github_api_get(self,
-                         api_call: str = None,
-                         url: str = None,
-                         headers: dict = None,
-                         parse_json: bool = True,
-                         **kwargs):
-        """Send GET requests to the GitHub API.
+    def _github_api_get(self, api_call: str = None, url: str = None,
+                         headers: dict = None, parse_json: bool = True, **kwargs):
+        """GET against the GitHub API. Delegates to dracor_snap.github.GitHubClient."""
+        return self._github.get(path=api_call, url=url, headers=headers, parse_json=parse_json)
 
-        Args:
-            api_call (str, optional): endpoint and parameters that should be sent to the GitHub API.
-            url (str, optional): Full URL to GET data from GitHub API. If provided, api_call will be ignored.
-            headers (dict, optional): Headers to send with the GET request. If provided on class instance level,
-                will include the "Authorization" field with value of the personal access token and thus send authorized
-                requests.
-            parse_json (bool, optional): Parse the response as JSON. Defaults to True.
+    def _check_docker_installed(self) -> bool:
+        """Thin instance-method shim; delegates to dracor_snap._preflight."""
+        return check_docker_installed()
 
-        """
-        # Base-URL of the GitHub API
-        github_api_base_url = "https://api.github.com/"
-
-        if self.__github_access_token is not None:
-            if headers is not None:
-                headers["Authorization"] = f"Bearer {self.__github_access_token}"
-            else:
-                headers = dict(
-                    Authorization=f"Bearer {self.__github_access_token}"
-                )
-
-        if api_call is not None and url is None:
-            request_url = f"{github_api_base_url}{api_call}"
-            logging.debug(f"Send GET request to GitHub: {request_url}")
-        elif url is not None:
-            request_url = url
-            logging.debug(f"Provided full URL to send GET request to GitHub: {request_url}.")
-        else:
-            request_url = github_api_base_url
-            logging.debug(f"No specialized API call (api_call) provided. Will send GET request to GitHub API "
-                          f" base url.")
-
-        if headers is not None:
-            r = requests.get(url=request_url, headers=headers)
-        else:
-            r = requests.get(url=request_url)
-
-        # logging.debug(r.headers)
-        if "X-RateLimit-Remaining" in r.headers:
-            if 1 < int(r.headers["X-RateLimit-Remaining"]) < 5:
-                logging.warning(f"Approaching maximum API calls (rate limit). Remaining: "
-                                f" {r.headers['X-RateLimit-Remaining']}")
-            elif int(r.headers["X-RateLimit-Remaining"] == 1):
-                logging.warning(f"Reached rate limit of {r.headers['X-RateLimit-Limit']}.")
-                if self.__github_access_token is None:
-                    logging.warning("Requests to GitHub API are probably unauthorized. Provide a personal "
-                                    "access token to get a higher rate limit. "
-                                    "See: https://docs.github.com/en/authentication/"
-                                    "keeping-your-account-and-data-secure/managing-your-personal-access-tokens"
-                                    "#creating-a-personal-access-token-classic")
-
-        if r.status_code == 200:
-            logging.debug(f"GET request to GitHub API was successful.")
-            if parse_json is True:
-                data = json.loads(r.text)
-                return data
-            else:
-                return r.text
-        # TODO implement the other status codes
-        else:
-            logging.debug(f"GET request was not successful. Server returned status code: {str(r.status_code)}.")
-            logging.debug(r.text)
-
-    def __check_docker_installed(self):
-        """Helper Function to test if Docker is installed and can execute commands"""
-        run_check = subprocess.run(["docker", "--version"], capture_output=True)
-        docker_version_string = run_check.stdout.decode("utf-8")
-
-        if "Docker version" in docker_version_string:
-            logging.info(f"Docker is available.")
-            return True
-        else:
-            logging.warning("Docker is not available and/or can not run subprocesses."
-                            "Install Docker Desktop: https://www.docker.com/products/docker-desktop/")
-            return False
-
-    def __check_operation_system(self):
-        """Helper Function to check if running on Windows."""
-        operation_system = os.name
-        logging.debug(f"Detected Operation System Type: '{operation_system}'")
-
-        if operation_system == 'nt':
-            logging.warning("The client has not been tested on Windows. There might be some limitations regarding "
-                            " the management of Docker images/containers. Please report any bugs.")
-
-        return operation_system
+    def _check_operation_system(self) -> str:
+        """Thin instance-method shim; delegates to dracor_snap._preflight."""
+        return check_operation_system()
 
     def list_docker_images(self):
-        """List Docker images available"""
-        # docker images repo1 --format "{{json . }}"
-        operation = subprocess.run(["docker", "images", "--format", '{{json . }}'], capture_output=True)
-        items = operation.stdout.decode("utf-8").split("\n")
-        images = []
-        for item in items:
-            if item != "":
-                image = json.loads(item)
-                images.append(image)
-        return images
+        """List local Docker images. Delegates to dracor_snap.images."""
+        return list_docker_images()
 
     def get_labels_from_docker_image(self, id: str) -> dict:
-        """Extract labels from a docker image identified by its image ID
+        """Extract labels from a docker image. Delegates to dracor_snap.images.
 
         Args:
-            id (str): ID of the image
-
-        Returns:
-            dict: Docker image labels
+            id (str): ID or tag of the image.
         """
+        return get_labels_from_docker_image(id)
 
-        operation = subprocess.run(["docker",
-                                    "inspect",
-                                    f"{id}",
-                                    "--format",
-                                    '{{ json .Config.Labels }}'
-                                    ], capture_output=True)
-
-        return json.loads(operation.stdout.decode())
-
-    def __docker_labels_to_manifest(self, labels: dict):
-        """Helper Function to convert labels (org.dracor.stable-dracor) of a docker image to a manifest
-        """
-
-        label_list = list(labels.keys())
-
-        manifest = dict(
-            system={},
-            services={},
-            corpora={}
-        )
-
-        if "org.dracor.stable-dracor.version" in labels:
-            manifest["version"] = labels["org.dracor.stable-dracor.version"]
-
-        # System:
-        # all labels starting with: "org.dracor.stable-dracor.system."
-        system_labels = list(filter(lambda label: label.startswith("org.dracor.stable-dracor.system."), label_list))
-        for system_label in system_labels:
-            system_key = system_label.replace("org.dracor.stable-dracor.system.", "")
-            manifest["system"][system_key] = labels[system_label]
-
-        # Services:
-        if "org.dracor.stable-dracor.services" in label_list:
-            service_keys = labels["org.dracor.stable-dracor.services"].split(",")
-            for service_key in service_keys:
-                manifest["services"][service_key] = {}
-                this_service_labels = list(filter(lambda label:
-                                                  label.startswith(f"org.dracor.stable-dracor.services.{service_key}."),
-                                                  label_list))
-                for this_service_label_key in this_service_labels:
-                    this_service_data_key = this_service_label_key.replace(
-                        f"org.dracor.stable-dracor.services.{service_key}.", "")
-                    manifest["services"][service_key][this_service_data_key] = labels[this_service_label_key]
-
-        # Corpora:
-        if "org.dracor.stable-dracor.corpora" in label_list:
-            corpus_keys = labels["org.dracor.stable-dracor.corpora"].split(",")
-            for corpus_key in corpus_keys:
-                corpus = {}
-                if f"org.dracor.stable-dracor.corpora.{corpus_key}.corpusname" in labels:
-                    corpus["corpusname"] = labels[f"org.dracor.stable-dracor.corpora.{corpus_key}.corpusname"]
-                if f"org.dracor.stable-dracor.corpora.{corpus_key}.num-of-plays" in labels:
-                    corpus["num_of_plays"] = labels[f"org.dracor.stable-dracor.corpora.{corpus_key}.num-of-plays"]
-
-                # get the sources of a corpus
-                if f"org.dracor.stable-dracor.corpora.{corpus_key}.sources" in labels:
-                    corpus["sources"] = {}
-                    source_keys = labels[f"org.dracor.stable-dracor.corpora.{corpus_key}.sources"].split(",")
-                    for source_key in source_keys:
-                        source = dict()
-                        source_labels = list(
-                            filter(lambda label: label.startswith(f"org.dracor.stable-dracor.corpora.{corpus_key}."
-                                                                  f"sources.{source_key}."), label_list))
-                        for source_label in source_labels:
-                            source_data_key = source_label.replace(f"org.dracor.stable-dracor.corpora.{corpus_key}."
-                                                                   f"sources.{source_key}.", "")
-                            if "." in source_data_key:
-                                # this creates the part "exclude" or "include"
-                                include_exclude_key = source_data_key.split(".")[0]
-                                include_exclude_field_key = source_data_key.split(".")[1]
-                                if include_exclude_key not in source:
-                                    source[include_exclude_key] = {}
-                                include_exclude_field_label = f"org.dracor.stable-dracor.corpora.{corpus_key}."\
-                                                              f"sources.{source_key}.{include_exclude_key}." \
-                                                              f"{include_exclude_field_key}"
-                                if include_exclude_field_key == "ids":
-                                    include_exclude_field_value = labels[include_exclude_field_label].split(",")
-                                else:
-                                    include_exclude_field_value = labels[include_exclude_field_label]
-
-                                source[include_exclude_key][include_exclude_field_key] = include_exclude_field_value
-
-                            else:
-                                source[source_data_key] = labels[source_label]
-
-                        corpus["sources"][source_key] = source
-
-                manifest["corpora"][corpus_key] = corpus
-
-        return manifest
+    def _docker_labels_to_manifest(self, labels: dict):
+        """Convert image labels back to a manifest. Delegates to dracor_snap.manifest."""
+        return labels_to_manifest(labels)
 
     def create_manifest(self, image: str = None) -> dict:
         """
@@ -785,7 +353,7 @@ class DraCorSnap:
         if image is not None:
             logging.debug(f"Generating manifest from docker labels of image {image}.")
             image_labels = self.get_labels_from_docker_image(id=image)
-            return self.__docker_labels_to_manifest(image_labels)
+            return self._docker_labels_to_manifest(image_labels)
 
     def list_docker_containers(self,
                                only_running: bool = False) -> list:
@@ -812,7 +380,7 @@ class DraCorSnap:
 
         return containers
 
-    def __detect_single_docker_service(self,
+    def _detect_single_docker_service(self,
                                        name: str,
                                        expected_image: str,
                                        containers: list = None
@@ -841,16 +409,16 @@ class DraCorSnap:
             image = container[0]["Image"]
             logging.info(f"Found {expected_image} container with ID {container_id}. Image is: {image}")
 
-            if self.__services[name] is None:
+            if self._services[name] is None:
                 self.set_service(name=name, container=container_id, image=image)
             else:
-                if "container" in self.__services[name]:
-                    if self.__services[name]["container"] == container_id:
+                if "container" in self._services[name]:
+                    if self._services[name]["container"] == container_id:
                         logging.debug(f"Container {name} already registered.")
                     else:
-                        logging.warning(f"A different Docker container (ID: {self.__services[name]['container']}) is"
+                        logging.warning(f"A different Docker container (ID: {self._services[name]['container']}) is"
                                         f" already registered as service {name}.")
-                        logging.debug(f"Already registered container: {self.__services[name]['container']}.")
+                        logging.debug(f"Already registered container: {self._services[name]['container']}.")
                         logging.debug(f"Container that should be registered now: {container_id}.")
 
         else:
@@ -858,7 +426,7 @@ class DraCorSnap:
                             f"image. Can not automatically detect if it is the database that shall be used. "
                             f"Set the container manually!")
 
-    def __detect_docker_services(self):
+    def _detect_docker_services(self):
         """Helper function to detect running services.
 
         can do this based on the image or the port?
@@ -887,24 +455,24 @@ class DraCorSnap:
             triplestore="dracor/dracor-fuseki"
         )
 
-        if self.__api_major_version == "v0":
+        if self._api_major_version == "v0":
             for service_name in expected_service_images_legacy.keys():
-                self.__detect_single_docker_service(name=service_name,
+                self._detect_single_docker_service(name=service_name,
                                                     expected_image=expected_service_images[service_name],
                                                     containers=running_containers)
         else:
             for service_name in expected_service_images.keys():
-                self.__detect_single_docker_service(name=service_name,
+                self._detect_single_docker_service(name=service_name,
                                                     expected_image=expected_service_images[service_name],
                                                     containers=running_containers)
 
         # API/eXist could also be derived from dracor/stable-dracor:{tag} this should be also checked
-        if self.__services["api"] is None:
-            self.__detect_single_docker_service(name="api",
+        if self._services["api"] is None:
+            self._detect_single_docker_service(name="api",
                                                 expected_image="dracor/stable-dracor",
                                                 containers=running_containers)
 
-    def __run_services_with_docker_compose(self,
+    def _run_services_with_docker_compose(self,
                                            compose_file: str = None,
                                            url: str = None,
                                            fetch_default_compose: bool = False):
@@ -917,8 +485,8 @@ class DraCorSnap:
             fetch_default_compose (bool, optional): Flag to trigger fetching default docker compose file from GitHub.
                 Defaults to False
         """
-        if self.__name:
-            stack_name = self.__name
+        if self._name:
+            stack_name = self._name
         else:
             stack_name = "stable-dracor"
 
@@ -934,7 +502,7 @@ class DraCorSnap:
 
             elif fetch_default_compose is True:
                 # This happens if nothing is specified!
-                compose_file_raw = self.__get_default_docker_compose()
+                compose_file_raw = self._get_default_docker_compose()
 
             else:
                 logging.warning(f"No compose file specified. Can not run services.")
@@ -963,14 +531,14 @@ class DraCorSnap:
                                         "up",
                                         "-d"])
             logging.debug(f"Started with docker compose file {compose_file}")
-            self.__docker_compose_file = compose_file
+            self._docker_compose_file = compose_file
 
             return True
 
         else:
             logging.warning("Can not start containers. Compose file not specified.")
 
-    def __get_default_docker_compose(self):
+    def _get_default_docker_compose(self):
         """Helper function to get a docker compose file to run an empty stack with. This is a fallback
         to make running a local instance easy.
         TODO: rework this method
@@ -1002,40 +570,40 @@ class DraCorSnap:
             bool: True if successful.
         """
         if compose_file is None and url is None:
-            self.__run_services_with_docker_compose(fetch_default_compose=True)
+            self._run_services_with_docker_compose(fetch_default_compose=True)
         elif url is not None:
-            self.__run_services_with_docker_compose(url=url)
+            self._run_services_with_docker_compose(url=url)
         elif compose_file is not None:
-            self.__run_services_with_docker_compose(compose_file=compose_file)
+            self._run_services_with_docker_compose(compose_file=compose_file)
 
         # Try to detect running docker services
-        self.__detect_docker_services()
+        self._detect_docker_services()
 
         # this will try to get the API info, try 10 times, wait 5 seconds between the attempts; if
         # a connection can be established it will return true
         logging.info("Trying to connect to the local DraCor API. This can take some time ...")
-        api_connection_status = self.__wait_for_api_connection()
+        api_connection_status = self._wait_for_api_connection()
 
         if api_connection_status is False:
-            logging.warning(f"Can not establish API connection. Tested with '{self.__api_base_url}info'.")
+            logging.warning(f"Can not establish API connection. Tested with '{self._api_base_url}info'.")
             return False
         else:
-            logging.info(f"DraCor API can be reached at '{self.__api_base_url}'.")
+            logging.info(f"DraCor API can be reached at '{self._api_base_url}'.")
             return True
 
-    def __stop_docker_container_by_id(self, container_id:str):
+    def _stop_docker_container_by_id(self, container_id:str):
         """Helper Function to stop a single Docker container identified by its ID"""
         stop_operation = subprocess.run(["docker", "stop", f"{container_id}"])
 
-    def __stop_docker_stack(self):
+    def _stop_docker_stack(self):
         """Helper function to stop the whole docker stack
         docker compose -f {compose_file} stop does not work – maybe because of the containers
-        running in detached mode, therefore we stop all containers in self.__services..
+        running in detached mode, therefore we stop all containers in self._services..
         TODO: this should maybe return a status
         """
-        for key in self.__services.keys():
-            container = self.__services[key]["container"]
-            self.__stop_docker_container_by_id(container)
+        for key in self._services.keys():
+            container = self._services[key]["container"]
+            self._stop_docker_container_by_id(container)
             logging.info(f"Stopped container '{container}'.")
 
     def stop(self,
@@ -1044,16 +612,16 @@ class DraCorSnap:
              ):
         """Stop the whole stack (if no container ID supplied; or a single container)"""
         if container is not None and service is None:
-            self.__stop_docker_container_by_id(container)
+            self._stop_docker_container_by_id(container)
             logging.debug(f"Stopping container {container}.")
         elif service is not None and container is None:
-            container = self.__services[service]["container"]
-            self.__stop_docker_container_by_id(container)
+            container = self._services[service]["container"]
+            self._stop_docker_container_by_id(container)
             logging.info(f"Stopping service '{service}' running as container {container}.")
         else:
-            if self.__docker_compose_file is not None:
+            if self._docker_compose_file is not None:
                 logging.debug("Stopping all services.")
-                self.__stop_docker_stack()
+                self._stop_docker_stack()
             else:
                 logging.warning("Can not stop stack. No compose file is set.")
 
@@ -1074,21 +642,21 @@ class DraCorSnap:
         if name not in ["api", "frontend", "metrics", "triplestore"]:
             logging.warning(f"Registering a non-canonical service: {name}")
 
-        if self.__services[name] is None:
-            self.__services[name] = dict(container=container)
+        if self._services[name] is None:
+            self._services[name] = dict(container=container)
         else:
-            self.__services[name]["container"] = container
+            self._services[name]["container"] = container
 
         if image is not None:
-            self.__services[name]["image"] = image
+            self._services[name]["image"] = image
 
-        return self.__services[name]
+        return self._services[name]
 
-    def __get_corpora_metrics_for_manifest(self) -> dict:
+    def _get_corpora_metrics_for_manifest(self) -> dict:
         """Helper Function to extract some data from the corpus metrics to be included in the manifest
         Currently, only the number of plays "num_of_plays" is included
         """
-        corpora = self.__api_get(method="corpora?include=metrics")
+        corpora = self._api_get(method="corpora?include=metrics")
         logging.debug("Retrieved corpus metrics")
         # logging.debug(corpora)
 
@@ -1104,143 +672,26 @@ class DraCorSnap:
 
         return metrics
 
-    def __create_docker_image_labels(self,
+    def _create_docker_image_labels(self,
                                      service: str = "api",
                                      this_image: str = None,
                                      base_image: str = None):
-        """
-        Helper Function to create Docker Labels to append when committing an image
-        Creates a string that can be used in the docker commit command with the option -c or --change, e.g.
-        LABEL multi.label1="value1" multi.label2="value2" other="value3"
+        """Build the ``LABEL key="value" ...`` string for ``docker commit -c``.
+
+        Delegates the flattening to dracor_snap.manifest.
 
         Args:
-            service (str, optional): Name of the service for which the image the labels are created for.
-                Defaults to "api"
-            this_image (str, optional): "New" image that the labels are created for
-            base_image (str, optional): Image that the new image is based on (normally a canonical dracor-api image)
+            service: Service the image is created for. Defaults to "api".
+            this_image: Tag of the new image.
+            base_image: Tag of the canonical image the new one is based on.
         """
-
-        manifest = self.get_manifest()
-
-        label_data = {}
-
-        label_data["org.dracor.stable-dracor.version"] = manifest["version"]
-
-        # Data of the System org.dracor.stable-dracor.system.*
-        label_data["org.dracor.stable-dracor.system.id"] = manifest["system"]["id"]
-
-        if "name" in manifest["system"]:
-            label_data["org.dracor.stable-dracor.system.name"] = manifest["system"]["name"]
-
-        if "description" in manifest["system"]:
-            label_data["org.dracor.stable-dracor.system.description"] = manifest["system"]["description"]
-
-        if "timestamp" in manifest["system"]:
-            label_data["org.dracor.stable-dracor.system.timestamp"] = manifest["system"]["timestamp"]
-
-        corpusnames = list(manifest["corpora"].keys())
-        if len(corpusnames) > 0:
-            label_data["org.dracor.stable-dracor.corpora"] = ",".join(corpusnames)
-
-        for corpus_key in corpusnames:
-            if "corpusname" in manifest["corpora"][corpus_key]:
-                label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.corpusname"
-                label_data[label_key] = manifest["corpora"][corpus_key]["corpusname"]
-            if "timestamp" in manifest["corpora"][corpus_key]:
-                label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.timestamp"
-                label_data[label_key] = manifest["corpora"][corpus_key]["timestamp"]
-            if "num_of_plays" in manifest["corpora"][corpus_key]:
-                label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.num-of-plays"
-                label_data[label_key] = str(manifest["corpora"][corpus_key]["num_of_plays"])
-
-            # Sources of a corpus: org.dracor.stable-dracor.corpora.{corpusname}.sources.*
-            if "sources" in manifest["corpora"][corpus_key]:
-                label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources"
-                label_data[label_key] = ",".join(list(manifest["corpora"][corpus_key]["sources"].keys()))
-
-                # Data of a source of a corpus: org.dracor.stable-dracor.corpora.{corpusname}.sources.{sourcename}.*
-                for source_key in manifest["corpora"][corpus_key]["sources"].keys():
-                    source = manifest["corpora"][corpus_key]["sources"][source_key]
-                    if "corpusname" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}.corpusname"
-                        label_data[label_key] = source["corpusname"]
-                    if "type" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}.type"
-                        label_data[label_key] = source["type"]
-                    if "url" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}.url"
-                        label_data[label_key] = source["url"]
-                    if "timestamp" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}.timestamp"
-                        label_data[label_key] = source["timestamp"]
-                    if "commit" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}.commit"
-                        label_data[label_key] = source["commit"]
-                    if "exclude" in source:
-                        if "type" in source["exclude"]:
-                            label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}." \
-                                        f"exclude.type"
-                            label_data[label_key] = source["exclude"]["type"]
-                        if "ids" in source["exclude"]:
-                            label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}." \
-                                        f"exclude.ids"
-                            label_data[label_key] = ",".join(source["exclude"]["ids"])
-                    if "include" in source:
-                        if "type" in source["include"]:
-                            label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}." \
-                                        f"include.type"
-                            label_data[label_key] = source["include"]["type"]
-                        if "ids" in source["include"]:
-                            label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}." \
-                                        f"include.ids"
-                            label_data[label_key] = ",".join(source["include"]["ids"])
-                    if "num_of_plays" in source:
-                        label_key = f"org.dracor.stable-dracor.corpora.{corpus_key}.sources.{source_key}." \
-                                    f"num-of-plays"
-                        label_data[label_key] = source["num_of_plays"]
-
-        # Data on the services: org.dracor.stable-dracor.services.*
-        service_names = []
-        for service_key in manifest["services"].keys():
-            if service_key == service:
-                service_names.append(service)
-                if base_image is not None:
-                    label_key = f"org.dracor.stable-dracor.services.{service_key}.base-image"
-                    label_data[label_key] = base_image
-                if this_image is not None:
-                    label_key = f"org.dracor.stable-dracor.services.{service_key}.image"
-                    label_data[label_key] = this_image
-
-            else:
-                if manifest["services"][service_key] is not None:
-                    service_names.append(service_key)
-                    if "image" in manifest["services"][service_key]:
-                        label_key = f"org.dracor.stable-dracor.services.{service_key}.image"
-                        label_data[label_key] = manifest["services"][service_key]["image"]
-
-        # Add additional info if committing API container
-        if service == "api":
-            if "api" in manifest["services"]:
-                if "existdb" in manifest["services"]["api"]:
-                    label_key = f"org.dracor.stable-dracor.services.api.existdb"
-                    label_data[label_key] = manifest["services"]["api"]["existdb"]
-                if "version" in manifest["services"]["api"]:
-                    label_key = f"org.dracor.stable-dracor.services.api.version"
-                    label_data[label_key] = manifest["services"]["api"]["version"]
-
-        if len(service_names) > 0:
-            # somehow json dumps does not work: tested json.dumps(service_names, separators=(',', ':'))
-            label_data["org.dracor.stable-dracor.services"] = ",".join(service_names)
-
-        labels = []
-
-        for key in label_data.keys():
-            label_string = f'{key}="{label_data[key]}"'
-            labels.append(label_string)
-
-        joined_labels = "LABEL " + " ".join(labels)
-
-        return joined_labels
+        label_data = manifest_to_labels(
+            self.get_manifest(),
+            service=service,
+            this_image=this_image,
+            base_image=base_image,
+        )
+        return format_labels_for_docker_commit(label_data)
 
     def create_docker_image_of_service(self,
                                        service: str = "api",
@@ -1253,7 +704,7 @@ class DraCorSnap:
 
         Args:
             service (str, optional): Name of the service to create an image of. Defaults to "api", but could be
-                any of self.__services.
+                any of self._services.
             image_namespace (str, optional): Namespace the docker image will be added to. Defaults to "dracor".
             image_name (str, optional): Name of the image. Defaults to "stable-dracor"
             image_tag (str, optional): Tag of the image. This must be supplied if using dracor/stable-dracor.
@@ -1262,7 +713,7 @@ class DraCorSnap:
             update_services (bool, optional): Replace the image in services with the newly created image.
                 Defaults to True.
         """
-        service_info = self.__services[service]
+        service_info = self._services[service]
         logging.debug(f"Creating image of service '{service}'.")
 
         container_id = service_info["container"]
@@ -1287,20 +738,20 @@ class DraCorSnap:
 
         # TODO: Must test with Capek thing if it causes problems when committing a running container
 
-        if "image" in self.__services[service]:
-            old_image = self.__services[service]["image"]
+        if "image" in self._services[service]:
+            old_image = self._services[service]["image"]
         else:
             old_image = None
 
         if image_tag is None:
-            image_tag = self.__id
+            image_tag = self._id
 
         new_image = f"{image_namespace}/{image_name}:{image_tag}"
 
         if commit_message is None:
             commit_message = "Create image with StableDraCor client"
 
-        labels = self.__create_docker_image_labels(service=service,
+        labels = self._create_docker_image_labels(service=service,
                                                    base_image=old_image,
                                                    this_image=new_image)
 
@@ -1317,12 +768,12 @@ class DraCorSnap:
 
         new_image_sha = commit_operation.stdout.decode("utf-8")
 
-        self.__images_to_be_pushed.append(new_image)
+        self._images_to_be_pushed.append(new_image)
 
         logging.info(f"Committed container {container_id} as {new_image}. Image identifier {new_image_sha}.")
 
         if update_services is True:
-            self.__services[service]["image"] = new_image
+            self._services[service]["image"] = new_image
             logging.debug(f"Updated services. Image {new_image} is set as service '{service}'.")
 
     def publish_docker_image(self,
@@ -1344,14 +795,14 @@ class DraCorSnap:
             logging.debug("Tried logging in to DockerHub: ")
             logging.debug(login_operation.stdout.decode("utf-8"))
 
-        logging.debug(f"Following images will be pushed: {', '.join(self.__images_to_be_pushed)}.")
+        logging.debug(f"Following images will be pushed: {', '.join(self._images_to_be_pushed)}.")
 
-        for image in self.__images_to_be_pushed:
+        for image in self._images_to_be_pushed:
             push_operation = subprocess.run(["docker", "push", f"{image}"])
 
         logging.debug("Pushed images to DockerHub.")
         # reset
-        self.__images_to_be_pushed = []
+        self._images_to_be_pushed = []
 
         if logout is True:
             logout_operation = subprocess.run(["docker", "logout"])
@@ -1362,18 +813,18 @@ class DraCorSnap:
         """Write the current configuration as a compose file
 
         Args:
-            filename (str, optional): Overwrite the filename. Default will include self.__name if available, else
-                self.__id.
+            filename (str, optional): Overwrite the filename. Default will include self._name if available, else
+                self._id.
 
-        TODO: There is a lot of things hardcoded.. Better integrate self.__services and the compose file
+        TODO: There is a lot of things hardcoded.. Better integrate self._services and the compose file
         """
         compose_file = dict(
             services={}
         )
 
-        for key in self.__services.keys():
+        for key in self._services.keys():
             compose_file["services"][key] = {}
-            compose_file["services"][key]["image"] = self.__services[key]["image"]
+            compose_file["services"][key]["image"] = self._services[key]["image"]
 
             # This is currently hardcoded, maybe this should fetch these parts from the running system?
 
@@ -1422,16 +873,16 @@ class DraCorSnap:
                     "3030:3030"
                 ]
 
-        if self.__name is not None:
-            title = f"# Stable DraCor System '{self.__name}'"
+        if self._name is not None:
+            title = f"# Stable DraCor System '{self._name}'"
         else:
             title = "# Stable DraCor System"
 
         if file_name is None:
-            if self.__name is not None:
-                file_name = f"compose.{self.__name}.yml"
+            if self._name is not None:
+                file_name = f"compose.{self._name}.yml"
             else:
-                file_name = f"compose.{self.__id}.yml"
+                file_name = f"compose.{self._id}.yml"
 
         with open(file_name, "w") as f:
             f.write(title)
@@ -1442,15 +893,15 @@ class DraCorSnap:
     def get_api_info(self):
         """Should be able to load the info from the /info endpoint and store eXist-DB Version and API version.
         """
-        return self.__api_get()
+        return self._api_get()
 
-    def __corpus_exists(self, corpusname: str) -> bool:
+    def _corpus_exists(self, corpusname: str) -> bool:
         """Helper function to check if a corpus exists.
         The method checks if the provided identifier corpusname is in one of the fields "name" returned
         by the /corpora endpoint
         """
         logging.debug(f"Invoked __corpus_exists. Checking for corpora with name '{corpusname}'.")
-        corpora = self.__api_get(method="corpora")
+        corpora = self._api_get(method="corpora")
         result = list(filter(lambda corpus: corpusname in corpus["name"], corpora))
         if len(result) == 1:
             logging.debug(f"Corpus '{corpusname}' exists.")
@@ -1474,7 +925,7 @@ class DraCorSnap:
                     "repository": "https://github.com/dracor-org/rusdracor"
                 }
 
-            This method does not register a corpus in self.__corpora. This needs to be done in the method calling this.
+            This method does not register a corpus in self._corpora. This needs to be done in the method calling this.
 
         Args:
             corpus_metadata (dict): Metadata of corpus to add.
@@ -1487,23 +938,23 @@ class DraCorSnap:
         """
         logging.debug(f"Adding corpus {corpus_metadata['name']}.")
 
-        response = self.__api_post(
+        response = self._api_post(
             corpus_metadata,
             method="corpora",
-            username=self.__username,
-            password=self.__password)
+            username=self._username,
+            password=self._password)
 
         if response == 200:
             logging.debug(f"Request to add corpus was successful.")
 
-            # Register the corpus in self.__corpora Per default this is not done. This is because most of the
+            # Register the corpus in self._corpora Per default this is not done. This is because most of the
             # methods that add data register the corpus.
             if register is True:
-                self.__register_corpus(corpusname=corpus_metadata['name'])
+                self._register_corpus(corpusname=corpus_metadata['name'])
 
             if check is True:
                 logging.debug("Running check for metadata of local corpus.")
-                local_corpus_meta = self.__api_get(corpusname=corpus_metadata['name'])
+                local_corpus_meta = self._api_get(corpusname=corpus_metadata['name'])
 
                 errors = []
                 for field in corpus_metadata.keys():
@@ -1556,7 +1007,7 @@ class DraCorSnap:
 
         if source_api_url is None:
             # use default production
-            source_api_url = self.__dracor_api_urls["production"]
+            source_api_url = self._dracor_api_urls["production"]
 
         logging.debug(f"Copying corpus contents of {source_corpusname} from {source_api_url}.")
 
@@ -1584,14 +1035,14 @@ class DraCorSnap:
             exclude = exclude
         else:
             exclude = []
-            # there are plays excluded, need to record that in the self.__corpora
+            # there are plays excluded, need to record that in the self._corpora
 
         for play in source_plays:
             if play["name"] in exclude:
                 logging.debug(f"Play {play['name']} is excluded.")
 
-                # register this in self.__corpora in the source
-                self.__exclude_play_from_corpus_source(corpusname=target_corpusname,
+                # register this in self._corpora in the source
+                self._exclude_play_from_corpus_source(corpusname=target_corpusname,
                                                        source_name=source_corpusname,
                                                        id_type="slug",
                                                        id=play["name"])
@@ -1607,13 +1058,13 @@ class DraCorSnap:
 
                     logging.debug(f"Storing TEI of {play['name']}.")
 
-                    self.__api_put(
+                    self._api_put(
                             tei,
                             method="tei",
                             corpusname=target_corpusname,
                             playname=play["name"],
-                            username=self.__username,
-                            password=self.__password,
+                            username=self._username,
+                            password=self._password,
                             headers={"Content-Type": "application/xml"})
 
                     success.append(play['name'])
@@ -1626,7 +1077,7 @@ class DraCorSnap:
                      f"{len(success)} plays were added.")
 
         # log the number of plays successfully added to the source
-        self.__register_added_play_number_in_corpus_source(corpusname=target_corpusname,
+        self._register_added_play_number_in_corpus_source(corpusname=target_corpusname,
                                                            source_name=source_corpusname,
                                                            num_of_plays=len(success))
 
@@ -1635,14 +1086,14 @@ class DraCorSnap:
 
         logging.debug(f"There were {len(errors)} Errors.")
 
-    def __register_corpus(self,
+    def _register_corpus(self,
                                 corpusname: str = None,
                                 source_name: str = None,
                                 source_corpusname: str = None,
                                 source_commit: str = None,
                                 source_type: str = None,
                                 source_url: str = None):
-        """Helper Function to register a(n) (added) corpus in self.__corpora
+        """Helper Function to register a(n) (added) corpus in self._corpora
 
         Args:
             corpusname (str): Identifier "corpusname" of the new corpus
@@ -1654,19 +1105,19 @@ class DraCorSnap:
             source_url (str, optional): URL of the source
         """
 
-        if corpusname in self.__corpora:
-            logging.debug(f"Corpus {corpusname} already registered in self.__corpora. "
+        if corpusname in self._corpora:
+            logging.debug(f"Corpus {corpusname} already registered in self._corpora. "
                           f"No additional source has been added.")
             # TODO: decide if source will be added
         else:
-            logging.debug(f"Registering corpus {corpusname} in self.__corpora.")
-            self.__corpora[corpusname] = dict(
+            logging.debug(f"Registering corpus {corpusname} in self._corpora.")
+            self._corpora[corpusname] = dict(
                 corpusname=corpusname,
                 timestamp=datetime.now().isoformat()
             )
             if source_name is not None or source_corpusname is not None:
 
-                self.__corpora[corpusname]["sources"] = dict()
+                self._corpora[corpusname]["sources"] = dict()
 
                 source = dict()
 
@@ -1683,17 +1134,17 @@ class DraCorSnap:
                 # is a source name is provided use this to identify the source,
                 # otherwise use the source corpus name
                 if source_name is not None:
-                    self.__corpora[corpusname]["sources"][source_name] = source
+                    self._corpora[corpusname]["sources"][source_name] = source
                 else:
-                    self.__corpora[corpusname]["sources"][source_corpusname] = source
+                    self._corpora[corpusname]["sources"][source_corpusname] = source
             else:
                 logging.debug(f"No source provided for corpus {corpusname}.")
 
-    def __register_added_play_number_in_corpus_source(self,
+    def _register_added_play_number_in_corpus_source(self,
                                                       corpusname:str = None,
                                                       source_name: str = None,
                                                       num_of_plays: int = None):
-        """Helper function to add a play count to a source of a corpus in self.__corpora
+        """Helper function to add a play count to a source of a corpus in self._corpora
 
         Returns:
 
@@ -1703,11 +1154,11 @@ class DraCorSnap:
                                                    source_name=source_corpusname,
                                                   num_of_plays=len(success))
         """
-        assert corpusname in self.__corpora, f"No such corpus '{corpusname}' registered in self.__corpora."
-        assert source_name in self.__corpora[corpusname]["sources"], f"Source {source_name} is not registered with " \
-                                                                     f" corpus {corpusname} in self.__corpora."
+        assert corpusname in self._corpora, f"No such corpus '{corpusname}' registered in self._corpora."
+        assert source_name in self._corpora[corpusname]["sources"], f"Source {source_name} is not registered with " \
+                                                                     f" corpus {corpusname} in self._corpora."
 
-        self.__corpora[corpusname]["sources"][source_name]["num_of_plays"] = num_of_plays
+        self._corpora[corpusname]["sources"][source_name]["num_of_plays"] = num_of_plays
 
     def copy_corpus(self,
                     source_api_url: str = None,
@@ -1733,7 +1184,7 @@ class DraCorSnap:
 
         if source_api_url is None:
             # use default production
-            source_api_url = self.__dracor_api_urls["production"]
+            source_api_url = self._dracor_api_urls["production"]
 
         assert source_corpusname is not None, "Providing a corpusname from the source corpus is mandatory."
 
@@ -1757,8 +1208,8 @@ class DraCorSnap:
             logging.warning(f"Copying corpus {source_corpusname} failed.")
             return False
         else:
-            # This registers an added corpus in self.__corpora (only the metadata and the source, not it's contents)
-            self.__register_corpus(corpusname=new_corpus_metadata['name'],
+            # This registers an added corpus in self._corpora (only the metadata and the source, not it's contents)
+            self._register_corpus(corpusname=new_corpus_metadata['name'],
                                    source_name=source_corpusname,
                                    source_corpusname=source_corpusname,
                                    source_type="api",
@@ -1776,7 +1227,7 @@ class DraCorSnap:
         if check is True:
             logging.debug(f"Checking if corpus {new_corpus_metadata['name']} is available.")
             try:
-                local_corpus_data = self.__api_get(corpusname=new_corpus_metadata['name'])
+                local_corpus_data = self._api_get(corpusname=new_corpus_metadata['name'])
                 logging.debug(f"Retrieving corpus {new_corpus_metadata['name']} works.")
             except:
                 return False
@@ -1792,9 +1243,9 @@ class DraCorSnap:
                     logging.debug("Unknown source API major version, expect plays by using key 'plays'.")
                     original_play_count = len(original_corpus_metadata["plays"])
                 
-                if self.__api_major_version == "v0":
+                if self._api_major_version == "v0":
                     local_play_count = len(local_corpus_data["dramas"])
-                elif self.__api_major_version == "v1":
+                elif self._api_major_version == "v1":
                     local_play_count = len(local_corpus_data["plays"])
                 else:
                     logging.debug("Using 'plays' as fallback for unknown api major version.")
@@ -1833,12 +1284,12 @@ class DraCorSnap:
 
         logging.debug(f"Removing corpus {corpusname}")
 
-        delete_status = self.__api_delete(corpusname=corpusname,
-                                          username=self.__username,
-                                          password=self.__password)
+        delete_status = self._api_delete(corpusname=corpusname,
+                                          username=self._username,
+                                          password=self._password)
         if delete_status == 200:
             logging.info(f"Removed corpus {corpusname}.")
-            # TODO: this should be reflected in self.__corpora
+            # TODO: this should be reflected in self._corpora
             return True
 
         if delete_status == 404:
@@ -1862,10 +1313,10 @@ class DraCorSnap:
         assert corpusname is not None, "Providing a corpusname is mandatory."
         assert playname is not None, "Providing a playname is mandatory."
 
-        remove_status = self.__api_delete(corpusname=corpusname, playname=playname)
+        remove_status = self._api_delete(corpusname=corpusname, playname=playname)
         if remove_status == 200:
             logging.info(f"Removed play {playname} from corpus {corpusname}.")
-            # TODO: this should be reflected in self.__corpora
+            # TODO: this should be reflected in self._corpora
             return True
         if remove_status == 404:
             logging.warning(f"No such play {playname} in {corpusname}.")
@@ -1894,7 +1345,7 @@ class DraCorSnap:
         logging.debug(files)
 
         logging.debug(f"Checking if corpus '{corpusname}' already exists.")
-        corpus_exist = self.__corpus_exists(corpusname)
+        corpus_exist = self._corpus_exists(corpusname)
 
         if corpus_exist is False:
             logging.debug(f"Corpus '{corpusname}' does not exist. Need to create it.")
@@ -1914,7 +1365,7 @@ class DraCorSnap:
                 self.add_corpus(corpus_metadata=new_corpus_metadata)
 
             # TODO: check if self.add_corpus registers a corpus
-            # This registers an added corpus in self.__corpora (only the metadata and the source, not it's contents)
+            # This registers an added corpus in self._corpora (only the metadata and the source, not it's contents)
             # self.add_corpus doesn't do the registering; therefore we do it here
             # TODO: "folder" in "source_name" should be a save name of the directory path or something like that;
             # maybe a truncated hash of the path?
@@ -1925,11 +1376,11 @@ class DraCorSnap:
             files_hashed = hashlib.sha1(folder_content_string.encode("UTF-8")).hexdigest()[:8]
             logging.debug(f"Registering corpus {corpusname}. Truncated hash of filenames in folder {directory} "
                           f"is: {files_hashed}")
-            self.__register_corpus(corpusname=corpusname,
+            self._register_corpus(corpusname=corpusname,
                                    source_name=files_hashed,
                                    source_type="files")
 
-            assert self.__corpus_exists(corpusname) is True, f"Failed to create corpus {corpusname}."
+            assert self._corpus_exists(corpusname) is True, f"Failed to create corpus {corpusname}."
 
         success = []
         errors = []
@@ -1959,13 +1410,13 @@ class DraCorSnap:
 
                 with open(filepath, "r") as f:
                     tei = f.read().encode("utf-8")
-                    self.__api_put(
+                    self._api_put(
                         tei,
                         method="tei",
                         corpusname=corpusname,
                         playname=playname,
-                        username=self.__username,
-                        password=self.__password,
+                        username=self._username,
+                        password=self._password,
                         headers={"Content-Type": "application/xml"})
 
                 success.append(file)
@@ -1980,7 +1431,7 @@ class DraCorSnap:
             logging.debug(errors)
             return False
 
-    def __get_unsafe_characters(self, check: str = None) -> list:
+    def _get_unsafe_characters(self, check: str = None) -> list:
         """Helper Function to check for problematic characters
 
         If no text is passed, the method returns a list of all unsafe characters.
@@ -2060,7 +1511,7 @@ class DraCorSnap:
             check (bool, optional): Additional check if the play has been successfully added. Defaults to True.
             verbose (bool, optional): Log verbose info messages. Defaults to True.
 
-        TODO: This kind of addition is not reflected in self.__corpora. Register that. Or: Maybe not, don't know.
+        TODO: This kind of addition is not reflected in self._corpora. Register that. Or: Maybe not, don't know.
         TODO: this is not using GitHub API but constructing the URL to retrieve the data. This might be not the best option.
         """
 
@@ -2104,7 +1555,7 @@ class DraCorSnap:
                           f" Using the name of the repository '{repository_name}' as name of the corpus.")
             corpusname = repository_name
 
-        if self.__corpus_exists(corpusname) is False:
+        if self._corpus_exists(corpusname) is False:
             logging.debug(f"Must create corpus '{corpusname}'.")
             new_corpus_metadata = {"name": corpusname,
                                    "title": "Automatically generated corpus",
@@ -2118,7 +1569,7 @@ class DraCorSnap:
                           f" the identifier of the play: ('{playname}').")
             # this fixes a problem in Capek-DraCor: '+' is used in  the filename, which results in an invalid url for
             # the put request
-            unsafe_characters_in_playname = self.__get_unsafe_characters(check=playname)
+            unsafe_characters_in_playname = self._get_unsafe_characters(check=playname)
             if len(unsafe_characters_in_playname) > 0:
                 logging.warning(f"There are invalid character(s) {', '.join(unsafe_characters_in_playname)} "
                                 f"in the generated identifier 'playname' Will replace it with '-'.")
@@ -2129,13 +1580,13 @@ class DraCorSnap:
                 logging.debug(f"Will use '{playname}' as identifier 'playname'.")
 
         if import_flag is True:
-            add_status = self.__api_put(
+            add_status = self._api_put(
                 tei,
                 method="tei",
                 corpusname=corpusname,
                 playname=playname,
-                username=self.__username,
-                password=self.__password,
+                username=self._username,
+                password=self._password,
                 headers={"Content-Type": "application/xml"})
 
             if add_status == 200:
@@ -2150,7 +1601,7 @@ class DraCorSnap:
 
         if check is True and import_flag is True:
             logging.debug(f"Checking if play '{playname}' has been added to corpus '{corpusname}'.")
-            added_play = self.__api_get(corpusname=corpusname, playname=playname)
+            added_play = self._api_get(corpusname=corpusname, playname=playname)
             if type(added_play) == dict:
                 # This is the common message, if verbose is set to false, there will be no logging
                 if verbose is True:
@@ -2171,159 +1622,74 @@ class DraCorSnap:
             logging.debug("This else statement should not be reachable.")
             return False
 
-    def __get_latest_commit_hash_in_github_repo(self,
-                                                repository_name: str,
-                                                repository_owner: str = "dracor-org") -> str:
-        """Use the GitHUb API to get the commit-ID of the latest commit on a repository.
-        The method will get Github commits by using /repos/{owner}/{name}/commits. We assume that the first entry in
-        this list is the latest commit, but we have to tested it yet.
-
-        For example, a commit hash is necessary to retrieve the tree and thus the files at a given point in time.
-
-        Args:
-            repository_owner (str, optional): User owning the repository. Defaults to "dracor-org"
-            repository_name (str): Name of the repository.
-
-        TODO: Investigate if the first returned commit is the latest commit indeed.
-        """
-        get_commits_api_call = f"repos/{repository_owner}/{repository_name}/commits"
-        data = self.__github_api_get(api_call=get_commits_api_call)
-
-        if data is not None:
-            commit_data = data[0]
-            commit_hash = commit_data["sha"]
-            logging.debug(f"Retrieved latest (?) commit of repo '{repository_owner}/{repository_name}': {commit_hash}.")
-            return commit_hash
+    def _get_latest_commit_hash_in_github_repo(self, repository_name: str,
+                                               repository_owner: str = "dracor-org") -> str:
+        """SHA of the latest commit on a repo. Delegates to dracor_snap.github."""
+        return _gh_latest_commit_hash(
+            self._github, repository_name=repository_name, repository_owner=repository_owner
+        )
 
     def list_plays_in_repo(self,
-                                  commit: str = None,
-                                  repository_name: str = None,
-                                  repository_owner: str = "dracor-org",
-                                  repository_base_url: str = "github.com",
-                                  repository_data_folder: str = "tei"
-                                  ):
-        """List TEI-XML files of plays in a repository. This has been tested with GitHub only.
+                           commit: str = None,
+                           repository_name: str = None,
+                           repository_owner: str = "dracor-org",
+                           repository_base_url: str = "github.com",
+                           repository_data_folder: str = "tei"):
+        """List TEI-XML play files in a repo. Delegates to dracor_snap.github."""
+        return _gh_list_plays_in_repo(
+            self._github,
+            commit=commit,
+            repository_name=repository_name,
+            repository_owner=repository_owner,
+            repository_base_url=repository_base_url,
+            repository_data_folder=repository_data_folder,
+        )
 
-        Args:
-            commit (str, optional): Commit-ID representing the state of the repository at a given point in time.
-                If it is not set, the (probably) latest commit will be used.
-            repository_name (str): Name of the repository
-            repository_owner: Username of the user owning the repository. Defaults to "dracor-org"
-            repository_base_url: Base of the repository. If it is the default "github.com", the Github API will be used.
-            repository_data_folder: Path from root to folder containing the play data. Defaults to "tei"
-
-        Returns:
-            list: List containing the file names of plays included in the repo at a point in time identified by a commit
-        """
-        assert repository_name is not None, "Providing a repository name is mandatory!"
-
-        if commit is None:
-            logging.debug("No commit set. Getting latest commit.")
-            commit = self.__get_latest_commit_hash_in_github_repo(repository_name=repository_name,
-                                                                  repository_owner=repository_owner)
-        if repository_base_url != "github.com":
-            logging.critical(f"Not using Github. This is only implemented for the Github API. Will probably fail.")
-
-        logging.debug(f"Using Github to get the commit {commit} and the tree object thereof.")
-        get_commit_api_call = f"repos/{repository_owner}/{repository_name}/commits/{commit}"
-        commit_data = self.__github_api_get(api_call=get_commit_api_call)
-        tree = commit_data["commit"]["tree"]
-        logging.debug(f"Got the Github tree of commit '{commit}': {tree['sha']} at url {tree['url']}.")
-
-        if "/" in repository_data_folder:
-            logging.critical(f"Getting data in nested directories is not implemented. Can only get the contents of"
-                             f" a single data folder contained in the repository root.")
-
-        # get the tree and then the hash of the tree of the sub-folder
-        repository_root_folder = self.__github_api_get(url=tree["url"])
-
-        # this is not the very best check in the world
-        if type(repository_root_folder) == dict:
-            if repository_root_folder["truncated"] is True:
-                logging.warning("Not all items in the root folder of the repository are included in the response.")
-
-            tree_objects_in_root_folder = repository_root_folder["tree"]
-            data_folder_object = list(filter(lambda item: item["path"] == repository_data_folder,
-                                             tree_objects_in_root_folder))[0]
-            logging.debug(data_folder_object)
-            logging.debug(f"Found data folder '{repository_data_folder}' in tree objects. "
-                          f" sha: {data_folder_object['sha']}, url: {data_folder_object['url']}.")
-
-        else:
-            logging.warning(f"GET request to get the data '{repository_data_folder}' folder failed!")
-            data_folder_object = None
-
-        if data_folder_object is not None:
-            logging.debug(f"Getting files in the data folder.")
-            parsed_data_folder_tree_object = self.__github_api_get(url=data_folder_object["url"])
-
-            # This is not the very best check in the world
-            if type(parsed_data_folder_tree_object) == dict:
-
-                if parsed_data_folder_tree_object["truncated"] is True:
-                    logging.warning("The contents of the TEI folder are paged! Need to implement!")
-
-                file_objects = parsed_data_folder_tree_object["tree"]
-                logging.debug(f"Found {len(file_objects)} in the data folder tree.")
-
-                filenames = []
-
-                for item in file_objects:
-                    # exclude directories
-                    if item["type"] == "blob":
-                        filenames.append(item["path"])
-
-            else:
-                logging.warning(f"GET request to retrieve the contents of the data folder failed.")
-                filenames = []
-
-            return filenames
-
-    def __exclude_play_from_corpus_source(self,
+    def _exclude_play_from_corpus_source(self,
                                           id: str = None,
                                           corpusname: str = None,
                                           source_name: str = None,
                                           id_type: str = "slug",
                                           ):
-        """Helper function to exclude a play from a source of a corpus in self.__corpora
+        """Helper function to exclude a play from a source of a corpus in self._corpora
 
         Args:
             id (str): Identifier of the play, normally a slug. But type is set with "id_type".
             corpusname (str): Identifier "corpusname" that has a source of which the play was excluded
-            source_name (str): Name of the source of the corpus ins self.__corpora
+            source_name (str): Name of the source of the corpus ins self._corpora
             id_type (str): Type of ID. Defaults to "slug", but can be "id" if it is a DraCor ID, e.g. "ger12345"
                 Using anything else than slug is currently not recommended.
         TODO: this would need to be refactored. There is a really deeply nested if/else structure.
         """
 
-        assert corpusname in self.__corpora, f"Identifier corpusname {corpusname} is not registered in self.__corpora"
+        assert corpusname in self._corpora, f"Identifier corpusname {corpusname} is not registered in self._corpora"
 
-        if "sources" in self.__corpora[corpusname]:
-            if source_name in self.__corpora[corpusname]["sources"]:
-                if "exclude" in self.__corpora[corpusname]["sources"][source_name]:
+        if "sources" in self._corpora[corpusname]:
+            if source_name in self._corpora[corpusname]["sources"]:
+                if "exclude" in self._corpora[corpusname]["sources"][source_name]:
                     # check if excluding of same ID type
-                    if "type" in self.__corpora[corpusname]["sources"][source_name]["exclude"]:
+                    if "type" in self._corpora[corpusname]["sources"][source_name]["exclude"]:
                         # check if excluding the same type
-                        if self.__corpora[corpusname]["sources"][source_name]["exclude"]["type"] != id_type:
+                        if self._corpora[corpusname]["sources"][source_name]["exclude"]["type"] != id_type:
                             # TODO: decide if raise Exception here because this is bad.
                             logging.warning("Using different ID types to identify plays to exclude. This will "
                                             "cause problems!")
                         else:
                             # all fine, check if IDs already have been excluded
-                            if "ids" in self.__corpora[corpusname]["sources"][source_name]["exclude"]:
-                                self.__corpora[corpusname]["sources"][source_name]["exclude"]["ids"].append(id)
+                            if "ids" in self._corpora[corpusname]["sources"][source_name]["exclude"]:
+                                self._corpora[corpusname]["sources"][source_name]["exclude"]["ids"].append(id)
                             else:
                                 logging.debug("Strangely everything is set, but no IDs are listed to be excluded.")
-                                self.__corpora[corpusname]["sources"][source_name]["exclude"]["ids"] = [id]
+                                self._corpora[corpusname]["sources"][source_name]["exclude"]["ids"] = [id]
                     else:
                         logging.warning("There might be something excluded before but the type of ID has not been set.")
-                        self.__corpora[corpusname]["sources"][source_name]["exclude"]["type"] = id_type
+                        self._corpora[corpusname]["sources"][source_name]["exclude"]["type"] = id_type
                 else:
                     # need to add exclude dictionary and the substructures because it is the first time a play
                     # is excluded from this source
-                    self.__corpora[corpusname]["sources"][source_name]["exclude"] = dict()
-                    self.__corpora[corpusname]["sources"][source_name]["exclude"]["type"] = id_type
-                    self.__corpora[corpusname]["sources"][source_name]["exclude"]["ids"] = [id]
+                    self._corpora[corpusname]["sources"][source_name]["exclude"] = dict()
+                    self._corpora[corpusname]["sources"][source_name]["exclude"]["type"] = id_type
+                    self._corpora[corpusname]["sources"][source_name]["exclude"]["ids"] = [id]
             else:
                 logging.warning(f"Source with name '{source_name}' is not registered with the sources of the corpus "
                                 f"{corpusname}.")
@@ -2361,14 +1727,14 @@ class DraCorSnap:
 
         if commit is None:
             logging.debug("No commit set. Getting latest commit.")
-            commit = self.__get_latest_commit_hash_in_github_repo(repository_name=repository_name,
+            commit = self._get_latest_commit_hash_in_github_repo(repository_name=repository_name,
                                                                   repository_owner=repository_owner)
 
         if use_metadata_of_corpus_xml is True:
             logging.debug(f"Get the repository root folder tree at commit '{commit}'.")
 
             get_commit_api_call = f"repos/{repository_owner}/{repository_name}/commits/{commit}"
-            commit_data = self.__github_api_get(api_call=get_commit_api_call)
+            commit_data = self._github_api_get(api_call=get_commit_api_call)
 
             if type(commit_data) == dict:
                 tree = commit_data["commit"]["tree"]
@@ -2378,7 +1744,7 @@ class DraCorSnap:
                 tree = None
 
             if tree is not None:
-                root_folder_tree_data = self.__github_api_get(url=tree["url"])
+                root_folder_tree_data = self._github_api_get(url=tree["url"])
 
                 if type(root_folder_tree_data) == dict:
                     items = root_folder_tree_data["tree"]
@@ -2398,7 +1764,7 @@ class DraCorSnap:
 
             if corpus_xml_blob_url is not None:
                 # TODO: Continue here. Need to change to get_github_api stuff
-                blob_data = self.__github_api_get(url=corpus_xml_blob_url)
+                blob_data = self._github_api_get(url=corpus_xml_blob_url)
                 if "content" in blob_data:
                     corpus_xml_string = base64.b64decode(blob_data["content"])
                     corpus_xml = ET.fromstring(corpus_xml_string)
@@ -2475,8 +1841,8 @@ class DraCorSnap:
 
         create_corpus_status = self.add_corpus(corpus_metadata=new_corpusmetadata, check=False)
         if create_corpus_status is True:
-            # register the corpus self.__register_corpus()
-            # This registers an added corpus in self.__corpora (only the metadata and the source, not it's contents)
+            # register the corpus self._register_corpus()
+            # This registers an added corpus in self._corpora (only the metadata and the source, not it's contents)
             # self.add_corpus doesn't do the registering; therefore we do it here
             #Fixes type Problem here
             if existing_corpus_metadata is None:
@@ -2492,7 +1858,7 @@ class DraCorSnap:
                 source_name = repository_name
                 source_corpusname = None
 
-            self.__register_corpus(corpusname=new_corpusmetadata["name"],
+            self._register_corpus(corpusname=new_corpusmetadata["name"],
                                    source_corpusname=source_corpusname,
                                    source_name=source_name,
                                    source_type="repository",
@@ -2523,8 +1889,8 @@ class DraCorSnap:
                 else:
                     slug = filename
 
-                # Exclude the file also from the source in self.__corpora
-                self.__exclude_play_from_corpus_source(corpusname=new_corpusmetadata["name"],
+                # Exclude the file also from the source in self._corpora
+                self._exclude_play_from_corpus_source(corpusname=new_corpusmetadata["name"],
                                                        source_name=source_name,
                                                        id_type="slug",
                                                        id=slug)
@@ -2540,22 +1906,22 @@ class DraCorSnap:
                 if add_file_status is True:
                     success.append(filename)
                 else:
-                    # There was an error with the file, need to exclude them in self.__corpora as well
+                    # There was an error with the file, need to exclude them in self._corpora as well
                     errors.append(filename)
                     if filename.endswith(".xml"):
                         slug = filename[:-4]
                     else:
                         slug = filename
 
-                    # Exclude the file also from the source in self.__corpora
-                    self.__exclude_play_from_corpus_source(corpusname=new_corpusmetadata["name"],
+                    # Exclude the file also from the source in self._corpora
+                    self._exclude_play_from_corpus_source(corpusname=new_corpusmetadata["name"],
                                                            source_name=source_name,
                                                            id_type="slug",
                                                            id=slug)
 
-        # TODO: this might log a count to self.__corpora source; should use len(success)
+        # TODO: this might log a count to self._corpora source; should use len(success)
         # TODO: should log the number of plays successfully added to the source
-        self.__register_added_play_number_in_corpus_source(corpusname=new_corpusmetadata["name"],
+        self._register_added_play_number_in_corpus_source(corpusname=new_corpusmetadata["name"],
                                                            source_name=source_name,
                                                            num_of_plays=len(success))
 
@@ -2611,32 +1977,32 @@ class DraCorSnap:
 
         # need to check if the corpus exists! If not, abort;
         # TODO: could also create the corpus and register it maybe, but what will be the metadata?
-        if self.__corpus_exists(corpusname) is False:
+        if self._corpus_exists(corpusname) is False:
             logging.warning(f"Corpus {corpusname} does not exist. Create corpus first using method 'add_corpus'.")
             return False
 
         # need to check if the corpus is registered.
-        if corpusname not in self.__corpora:
-            logging.debug(f"Corpus {corpusname} is not registered in self.__corpora. Will add it.")
-            self.__register_corpus(corpusname=corpusname)
+        if corpusname not in self._corpora:
+            logging.debug(f"Corpus {corpusname} is not registered in self._corpora. Will add it.")
+            self._register_corpus(corpusname=corpusname)
 
         if commit is None:
             logging.debug("No commit set. Getting latest commit.")
-            commit = self.__get_latest_commit_hash_in_github_repo(repository_name=repository_name,
+            commit = self._get_latest_commit_hash_in_github_repo(repository_name=repository_name,
                                                                   repository_owner=repository_owner)
 
-        # Register source in corpus data in self.__corpora
+        # Register source in corpus data in self._corpora
         logging.debug(f"Registering source of corpus {corpusname}.")
-        if "sources" not in self.__corpora[corpusname]:
-            self.__corpora[corpusname]["sources"] = dict()
+        if "sources" not in self._corpora[corpusname]:
+            self._corpora[corpusname]["sources"] = dict()
         else:
-            logging.debug(f"Corpus {corpusname} already has {len(self.__corpora[corpusname]['sources'].keys())} sources")
+            logging.debug(f"Corpus {corpusname} already has {len(self._corpora[corpusname]['sources'].keys())} sources")
 
         if source_name is None:
-            logging.debug(f"Will use '{repository_name}' as source and add to the sources in self.__corpora.")
+            logging.debug(f"Will use '{repository_name}' as source and add to the sources in self._corpora.")
             source_name = repository_name
 
-        if source_name not in self.__corpora[corpusname]["sources"]:
+        if source_name not in self._corpora[corpusname]["sources"]:
 
             source = dict(
                 type="repository",
@@ -2645,7 +2011,7 @@ class DraCorSnap:
                 timestamp=datetime.now().isoformat()
             )
 
-            self.__corpora[corpusname]["sources"][source_name] = source
+            self._corpora[corpusname]["sources"][source_name] = source
         else:
             logging.warning(f"Source {source_name} of corpus {corpusname} already exists. Changing existing "
                             f"source is not implemented. User should to check and update manifest manually.")
@@ -2676,8 +2042,8 @@ class DraCorSnap:
                 else:
                     slug = filename
 
-                # Exclude the file also from the source in self.__corpora
-                self.__exclude_play_from_corpus_source(corpusname=corpusname,
+                # Exclude the file also from the source in self._corpora
+                self._exclude_play_from_corpus_source(corpusname=corpusname,
                                                        source_name=source_name,
                                                        id_type="slug",
                                                        id=slug)
@@ -2694,21 +2060,21 @@ class DraCorSnap:
                 if add_file_status is True:
                     success.append(filename)
                 else:
-                    # There was an error with the file, need to exclude them in self.__corpora as well
+                    # There was an error with the file, need to exclude them in self._corpora as well
                     errors.append(filename)
                     if filename.endswith(".xml"):
                         slug = filename[:-4]
                     else:
                         slug = filename
 
-                    # Exclude the file also from the source in self.__corpora
-                    self.__exclude_play_from_corpus_source(corpusname=corpusname,
+                    # Exclude the file also from the source in self._corpora
+                    self._exclude_play_from_corpus_source(corpusname=corpusname,
                                                            source_name=source_name,
                                                            id_type="slug",
                                                            id=slug)
 
-        # log a count to self.__corpora source; should use len(success)
-        self.__register_added_play_number_in_corpus_source(corpusname=corpusname,
+        # log a count to self._corpora source; should use len(success)
+        self._register_added_play_number_in_corpus_source(corpusname=corpusname,
                                                            source_name=source_name,
                                                            num_of_plays=len(success))
 
