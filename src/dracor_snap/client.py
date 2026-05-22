@@ -40,6 +40,8 @@ from dracor_snap.manifest import (
 from dracor_snap.github import GitHubClient
 from dracor_snap.github import latest_commit_hash as _gh_latest_commit_hash
 from dracor_snap.github import list_plays_in_repo as _gh_list_plays_in_repo
+from dracor_snap import corpus as _corpus
+from dracor_snap.registry import CorpusRegistry
 from dracor_snap.images import (
     get_labels_from_docker_image,
     list_docker_images,
@@ -895,6 +897,14 @@ class DraCorSnap:
         """
         return self._api_get()
 
+    def list_corpora(self) -> list:
+        """List corpora currently loaded in the local instance.
+
+        Returns the ``/corpora`` API listing — a list of dicts, each with
+        at least a ``name`` field (and ``title``, ``metrics`` if available).
+        """
+        return self._api_get(method="corpora")
+
     def _corpus_exists(self, corpusname: str) -> bool:
         """Helper function to check if a corpus exists.
         The method checks if the provided identifier corpusname is in one of the fields "name" returned
@@ -1697,6 +1707,145 @@ class DraCorSnap:
         else:
             logging.warning("Strangely there are not sources registered in the corpus.")
 
+    def load_corpus(self, name: str, branch: str = "main") -> bool:
+        """Load a known DraCor corpus the native way.
+
+        Resolves ``name`` to a GitHub repository via the DraCor corpus
+        registry, then registers its ``corpus.xml`` and triggers the API's
+        own loader (whole corpus, current HEAD). For commit-pinning,
+        play-level filtering, or assembling a corpus from several sources,
+        use :meth:`load_corpus_from_repo` / :meth:`load_corpus_from_api` /
+        :meth:`load_corpus_from_files` instead.
+
+        Args:
+            name: Corpus name, e.g. ``"ger"``.
+            branch: Branch to read ``corpus.xml`` from. Defaults to ``"main"``.
+
+        Returns:
+            True if the load was triggered successfully.
+        """
+        registry = CorpusRegistry()
+        registry.fetch()
+        entry = registry.by_name(name)
+        if entry is None:
+            raise ValueError(f"corpus {name!r} not found in the DraCor registry")
+
+        result = _corpus.load_corpus_native(
+            self._api, name, entry.owner, entry.repo_name, branch
+        )
+        _corpus.merge_source(self._corpora, name, result["source_key"], result["source"])
+        return result["loaded"]
+
+    @staticmethod
+    def _resolve_target(as_name, into):
+        """Map the (as_name, into) CLI pair to a (corpus_name, create) tuple."""
+        if as_name and into:
+            raise ValueError("pass either as_name (create) or into (append), not both")
+        if into:
+            return into, False
+        return as_name, True
+
+    def load_corpus_from_repo(self,
+                              repo: str,
+                              owner: str = "dracor-org",
+                              as_name: str = None,
+                              into: str = None,
+                              commit: str = None,
+                              branch: str = "main",
+                              exclude: list = None,
+                              include: list = None,
+                              data_folder: str = "tei",
+                              corpus_metadata: dict = None) -> bool:
+        """Load a corpus by walking a GitHub repo client-side.
+
+        Unlike :meth:`load_corpus`, this fetches and pushes the TEI files
+        itself — which is what makes ``commit`` pinning and ``include`` /
+        ``exclude`` filtering possible. Pass ``as_name`` to create a new
+        corpus, or ``into`` to append this repo as another source of an
+        existing one. See :mod:`dracor_snap.corpus`.
+
+        Returns:
+            True if every selected play loaded without error.
+        """
+        corpus_name, create = self._resolve_target(as_name, into)
+        result = _corpus.load_corpus_from_repo(
+            self._api,
+            self._github,
+            owner=owner,
+            repo=repo,
+            corpus_name=corpus_name,
+            create=create,
+            commit=commit,
+            branch=branch,
+            exclude=exclude,
+            include=include,
+            data_folder=data_folder,
+            corpus_metadata=corpus_metadata,
+        )
+        _corpus.merge_source(
+            self._corpora, result["corpusname"], result["source_key"], result["source"]
+        )
+        return len(result["errors"]) == 0
+
+    def load_corpus_from_api(self,
+                             source_corpus: str,
+                             source_api_url: str = None,
+                             as_name: str = None,
+                             into: str = None,
+                             exclude: list = None,
+                             include: list = None) -> bool:
+        """Load a corpus by copying plays from another running DraCor API.
+
+        Pass ``as_name`` to create a new corpus, or ``into`` to append this
+        API slice as another source of an existing one.
+
+        Returns:
+            True if every selected play loaded without error.
+        """
+        corpus_name, create = self._resolve_target(as_name, into)
+        result = _corpus.load_corpus_from_api(
+            self._api,
+            source_corpus,
+            source_api_url=source_api_url,
+            corpus_name=corpus_name,
+            create=create,
+            exclude=exclude,
+            include=include,
+        )
+        _corpus.merge_source(
+            self._corpora, result["corpusname"], result["source_key"], result["source"]
+        )
+        return len(result["errors"]) == 0
+
+    def load_corpus_from_files(self,
+                               directory: str,
+                               as_name: str = None,
+                               into: str = None,
+                               corpus_metadata: dict = None) -> bool:
+        """Load a corpus from a local directory of TEI files.
+
+        Pass ``as_name`` to create a new corpus, or ``into`` to append the
+        directory as another source of an existing one. One of the two is
+        required (there is no metadata to derive a name from).
+
+        Returns:
+            True if every play loaded without error.
+        """
+        corpus_name, create = self._resolve_target(as_name, into)
+        if corpus_name is None:
+            raise ValueError("load_corpus_from_files needs as_name or into")
+        result = _corpus.load_corpus_from_files(
+            self._api,
+            directory,
+            corpus_name,
+            create=create,
+            corpus_metadata=corpus_metadata,
+        )
+        _corpus.merge_source(
+            self._corpora, result["corpusname"], result["source_key"], result["source"]
+        )
+        return len(result["errors"]) == 0
+
     def add_corpus_from_repo(self,
                              commit: str = None,
                              repository_name: str = None,
@@ -1707,6 +1856,12 @@ class DraCorSnap:
                              corpus_metadata: dict = None,
                              exclude: list = None) -> bool:
         """Add a corpus from a repository
+
+        .. deprecated::
+            Superseded by :meth:`load_corpus_from_repo` (cleaner, supports
+            an ``include`` filter, uses the vendored GitHubClient). Kept
+            because existing notebooks call it.
+
 
         Args:
             commit (str, optional): Commit-ID representing the state of the repository at a given point in time.

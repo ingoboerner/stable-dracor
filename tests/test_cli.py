@@ -1,8 +1,12 @@
 """CLI surface tests using Click's CliRunner.
 
-These exercise the CLI without spinning up Docker — the underlying
-DraCorSnap commands (`up`, `down`, `status`) are not invoked here;
-that's integration-tier work (tests/integration/).
+These exercise the CLI's parsing + dispatch layer without spinning up
+Docker. Commands that construct a DraCorSnap (`up`, `down`, `status`,
+`list-corpora`, `remove`, `load *`) are only checked at the `--help` /
+argument-validation level here; their execution against a real stack is
+integration-tier work (tests/integration/).
+
+`inspect` is fully exercised — it needs only `docker inspect`, mocked here.
 """
 
 import pytest
@@ -19,7 +23,10 @@ def runner() -> CliRunner:
 def test_help_lists_all_commands(runner: CliRunner) -> None:
     result = runner.invoke(main, ["--help"])
     assert result.exit_code == 0
-    for cmd in ("up", "down", "status", "profiles", "load", "list-corpora", "remove", "inspect", "bake"):
+    for cmd in (
+        "up", "down", "status", "profiles", "list-corpora", "remove", "inspect", "bake",
+        "load", "load-from-repo", "load-from-api", "load-from-dir",
+    ):
         assert cmd in result.output
 
 
@@ -32,9 +39,8 @@ def test_version(runner: CliRunner) -> None:
 def test_profiles_list(runner: CliRunner) -> None:
     result = runner.invoke(main, ["profiles", "list"])
     assert result.exit_code == 0
-    assert "api-1.0" in result.output
-    assert "api-1.3" in result.output
-    assert "latest" in result.output
+    for name in ("api-1.0", "api-1.3", "latest"):
+        assert name in result.output
 
 
 def test_profiles_show(runner: CliRunner) -> None:
@@ -49,11 +55,61 @@ def test_profiles_show_unknown_errors(runner: CliRunner) -> None:
     assert "not found" in result.output.lower()
 
 
-def test_phase3_stubs_signal_unimplemented(runner: CliRunner) -> None:
-    for cmd in [["load", "ger"], ["list-corpora"], ["remove", "ger"], ["inspect", "img"]]:
-        result = runner.invoke(main, cmd)
-        assert result.exit_code != 0
-        assert "phase 3" in result.output.lower()
+def test_load_help_mentions_native_loader(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["load", "--help"])
+    assert result.exit_code == 0
+    assert "native" in result.output.lower()
+
+
+def test_load_from_repo_rejects_exclude_with_include(runner: CliRunner) -> None:
+    result = runner.invoke(
+        main, ["load-from-repo", "gerdracor", "--exclude", "a", "--include", "b"]
+    )
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output.lower()
+
+
+def test_load_from_repo_rejects_as_with_into(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["load-from-repo", "gerdracor", "--as", "x", "--into", "y"])
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output.lower()
+
+
+def test_load_from_dir_requires_as_or_into(runner: CliRunner, tmp_path) -> None:
+    result = runner.invoke(main, ["load-from-dir", str(tmp_path)])
+    assert result.exit_code != 0
+    assert "--as" in result.output and "--into" in result.output
+
+
+def test_load_from_dir_rejects_missing_path(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["load-from-dir", "/no/such/dir", "--as", "x"])
+    assert result.exit_code != 0
+
+
+def test_inspect_prints_manifest(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dracor_snap.images as images
+
+    sample_labels = {
+        "org.dracor.stable-dracor.version": "v1",
+        "org.dracor.stable-dracor.system.id": "abc-123",
+        "org.dracor.stable-dracor.corpora": "ger",
+        "org.dracor.stable-dracor.corpora.ger.corpusname": "ger",
+    }
+    monkeypatch.setattr(images, "get_labels_from_docker_image", lambda _img: sample_labels)
+
+    result = runner.invoke(main, ["inspect", "some/image:tag"])
+    assert result.exit_code == 0
+    assert '"version": "v1"' in result.output
+    assert '"ger"' in result.output
+
+
+def test_inspect_errors_on_unlabelled_image(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dracor_snap.images as images
+
+    monkeypatch.setattr(images, "get_labels_from_docker_image", lambda _img: {})
+    result = runner.invoke(main, ["inspect", "bare/image:tag"])
+    assert result.exit_code != 0
+    assert "no labels" in result.output.lower()
 
 
 def test_bake_signals_phase5(runner: CliRunner) -> None:

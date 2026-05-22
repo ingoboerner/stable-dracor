@@ -1,15 +1,18 @@
 """dracor-snap CLI.
 
-Phase 1 scaffold: a handful of commands work end-to-end (`version`,
-`profiles list`, `profiles show`); the rest stub out with a clear "not yet"
-message so the full command surface is visible in `dracor-snap --help`.
+A thin Click layer over the :class:`dracor_snap.DraCorSnap` library. The
+library stays usable directly from Python; the CLI just wires commands to
+library methods.
 
-The CLI is a thin layer over the :class:`dracor_snap.DraCorSnap` library;
-the library remains usable directly from Python without going through Click.
+Command groups mirror the library's usage shape (see the notebooks):
+stack lifecycle (`up`/`down`/`status`), corpus loading (`load from-api`/
+`from-repo`/`from-dir`), corpus management (`list-corpora`/`remove`),
+profiles, and image inspection (`inspect`). `bake` is a Phase-5 stub.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -18,9 +21,6 @@ import click
 
 from dracor_snap import __version__
 from dracor_snap.profiles import ProfileNotFoundError, ProfileRegistry
-
-
-_PHASE3 = "not yet implemented — Phase 3"
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -62,8 +62,6 @@ def main(ctx: click.Context, verbose: bool) -> None:
 @click.pass_context
 def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None:
     """Spin up the DraCor stack."""
-    # Late import — DraCorSnap instantiation probes Docker and the local API,
-    # which would slow down `dracor-snap --help`.
     from dracor_snap import DraCorSnap
 
     if compose_file is None:
@@ -84,8 +82,7 @@ def up(ctx: click.Context, profile_name: str, compose_file: Path | None) -> None
 
 
 @main.command()
-@click.pass_context
-def status(ctx: click.Context) -> None:
+def status() -> None:
     """Report what's running."""
     from dracor_snap import DraCorSnap
 
@@ -99,14 +96,182 @@ def status(ctx: click.Context) -> None:
 
 
 @main.command()
-@click.pass_context
-def down(ctx: click.Context) -> None:
+def down() -> None:
     """Stop the running DraCor stack."""
     from dracor_snap import DraCorSnap
 
     client = DraCorSnap()
     client.stop()
     click.echo("stack stopped")
+
+
+# ---------------------------------------------------------------------
+# Corpus management
+# ---------------------------------------------------------------------
+
+
+@main.command("list-corpora")
+def list_corpora() -> None:
+    """List corpora loaded in the running stack."""
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    corpora = client.list_corpora()
+    if not corpora:
+        click.echo("no corpora loaded")
+        return
+    for c in corpora:
+        name = c.get("name", "?")
+        title = c.get("title", "")
+        plays = c.get("metrics", {}).get("plays") if isinstance(c.get("metrics"), dict) else None
+        suffix = f"  ({plays} plays)" if plays is not None else ""
+        click.echo(f"  {name:16} {title}{suffix}")
+
+
+@main.command()
+@click.argument("corpus")
+def remove(corpus: str) -> None:
+    """Remove a corpus from the running stack."""
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    if client.remove_corpus(corpusname=corpus):
+        click.echo(f"removed corpus: {corpus}")
+    else:
+        raise click.ClickException(f"could not remove corpus {corpus!r} (does it exist?)")
+
+
+# ---------------------------------------------------------------------
+# Corpus loading — four flat commands.
+#
+# `load` is the default (the DraCor-native register+trigger). The three
+# `load-from-*` commands are deliberately separate: each is a different
+# *mechanism*, and load-from-repo in particular offers commit-pinning and
+# play filtering that the native loader structurally cannot.
+# ---------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("corpus")
+@click.option("--branch", default="main", show_default=True, help="Branch to read corpus.xml from.")
+def load(corpus: str, branch: str) -> None:
+    """Load a known DraCor corpus the native way.
+
+    Resolves CORPUS via the DraCor registry, registers its corpus.xml and
+    triggers the API's own loader. Whole corpus, current HEAD. For commit
+    pinning or play filtering, use `load-from-repo`.
+    """
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    try:
+        ok = client.load_corpus(corpus, branch=branch)
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    if not ok:
+        raise click.ClickException(f"native load of {corpus!r} was not accepted by the API")
+    click.echo(f"triggered native load of corpus: {corpus}")
+
+
+_AS_HELP = "Create a NEW corpus with this name."
+_INTO_HELP = "Append as another source of an EXISTING corpus (mix-and-match)."
+
+
+def _check_as_into(as_name, into, *, require_one: bool = False) -> None:
+    """Validate the --as / --into pair shared by the load-from-* commands."""
+    if as_name and into:
+        raise click.UsageError("--as and --into are mutually exclusive")
+    if require_one and not as_name and not into:
+        raise click.UsageError("one of --as or --into is required")
+
+
+@main.command("load-from-repo")
+@click.argument("repo")
+@click.option("--owner", default="dracor-org", show_default=True, help="GitHub repository owner.")
+@click.option("--as", "as_name", default=None, help=_AS_HELP + " Default: name from corpus.xml.")
+@click.option("--into", default=None, help=_INTO_HELP)
+@click.option("--commit", default=None, help="Pin to a commit SHA (default: latest).")
+@click.option("--branch", default="main", show_default=True, help="Branch label for provenance.")
+@click.option("--exclude", multiple=True, help="Play slug to skip (repeatable).")
+@click.option("--include", multiple=True, help="Play slug to keep — only these (repeatable).")
+def load_from_repo(repo: str, owner: str, as_name: str | None, into: str | None,
+                   commit: str | None, branch: str, exclude: tuple, include: tuple) -> None:
+    """Load a corpus by walking a GitHub repo client-side.
+
+    Unlike `load`, this fetches and pushes the TEI files itself — which is
+    what makes --commit pinning and --exclude/--include filtering possible.
+    Use --into to add this repo as another source of an existing corpus.
+    """
+    if exclude and include:
+        raise click.UsageError("--exclude and --include are mutually exclusive")
+    _check_as_into(as_name, into)
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    ok = client.load_corpus_from_repo(
+        repo=repo,
+        owner=owner,
+        as_name=as_name,
+        into=into,
+        commit=commit,
+        branch=branch,
+        exclude=list(exclude) or None,
+        include=list(include) or None,
+    )
+    if not ok:
+        raise click.ClickException(f"load-from-repo {repo!r} completed with errors")
+    click.echo(f"loaded corpus from repo {owner}/{repo}" + (f" into {into}" if into else ""))
+
+
+@main.command("load-from-api")
+@click.argument("corpus")
+@click.option("--source", "source_url", default=None, help="Source DraCor API URL. Defaults to dracor.org.")
+@click.option("--as", "as_name", default=None, help=_AS_HELP + " Default: the source corpus name.")
+@click.option("--into", default=None, help=_INTO_HELP)
+@click.option("--exclude", multiple=True, help="Play slug to skip (repeatable).")
+@click.option("--include", multiple=True, help="Play slug to keep — only these (repeatable).")
+def load_from_api(corpus: str, source_url: str | None, as_name: str | None,
+                  into: str | None, exclude: tuple, include: tuple) -> None:
+    """Copy a corpus from a running DraCor API (e.g. dracor.org).
+
+    Use --into to add this API slice as another source of an existing corpus.
+    """
+    if exclude and include:
+        raise click.UsageError("--exclude and --include are mutually exclusive")
+    _check_as_into(as_name, into)
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    ok = client.load_corpus_from_api(
+        source_corpus=corpus,
+        source_api_url=source_url,
+        as_name=as_name,
+        into=into,
+        exclude=list(exclude) or None,
+        include=list(include) or None,
+    )
+    if not ok:
+        raise click.ClickException(f"load-from-api {corpus!r} completed with errors")
+    click.echo(f"loaded corpus from API: {into or as_name or corpus}")
+
+
+@main.command("load-from-dir")
+@click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--as", "as_name", default=None, help=_AS_HELP)
+@click.option("--into", default=None, help=_INTO_HELP)
+def load_from_dir(path: Path, as_name: str | None, into: str | None) -> None:
+    """Load plays from a local directory of TEI files.
+
+    Use --into to add the directory as another source of an existing corpus.
+    """
+    _check_as_into(as_name, into, require_one=True)
+    from dracor_snap import DraCorSnap
+
+    client = DraCorSnap()
+    ok = client.load_corpus_from_files(directory=str(path), as_name=as_name, into=into)
+    if not ok:
+        raise click.ClickException(f"load-from-dir {path} completed with errors")
+    click.echo(f"loaded plays from {path} -> corpus {into or as_name}")
 
 
 # ---------------------------------------------------------------------
@@ -141,41 +306,30 @@ def profiles_show(ctx: click.Context, name: str) -> None:
 
 
 # ---------------------------------------------------------------------
-# Phase 3 stubs — visible in --help, raise a clear error if invoked
+# Image inspection
 # ---------------------------------------------------------------------
-
-
-def _phase3_stub(*_args, **_kwargs) -> None:
-    raise click.UsageError(_PHASE3)
-
-
-@main.command()
-@click.argument("corpus")
-@click.option("--from", "source_type", type=click.Choice(["repo", "api", "files"]), default="repo")
-@click.option("--source", "source_url", default=None)
-def load(corpus: str, source_type: str, source_url: str | None) -> None:
-    """Load a corpus into the running stack. (Phase 3)"""
-    _phase3_stub()
-
-
-@main.command("list-corpora")
-def list_corpora() -> None:
-    """List corpora currently loaded. (Phase 3)"""
-    _phase3_stub()
-
-
-@main.command()
-@click.argument("corpus")
-def remove(corpus: str) -> None:
-    """Remove a corpus from the running stack. (Phase 3)"""
-    _phase3_stub()
 
 
 @main.command()
 @click.argument("image")
 def inspect(image: str) -> None:
-    """Read the manifest from a baked image. (Phase 3)"""
-    _phase3_stub()
+    """Read the DraCor manifest from a baked image's labels.
+
+    Pure metadata read — no running stack required.
+    """
+    from dracor_snap.images import get_labels_from_docker_image
+    from dracor_snap.manifest import labels_to_manifest
+
+    labels = get_labels_from_docker_image(image)
+    if not labels:
+        raise click.ClickException(f"no labels found on image {image!r} (does it exist locally?)")
+    manifest = labels_to_manifest(labels)
+    click.echo(json.dumps(manifest, indent=2))
+
+
+# ---------------------------------------------------------------------
+# Phase 5 stub
+# ---------------------------------------------------------------------
 
 
 @main.command()

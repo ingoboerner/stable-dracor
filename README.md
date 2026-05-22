@@ -37,10 +37,35 @@ Frontend: <http://localhost:8088>
 ```sh
 dracor-snap --help
 
-dracor-snap profiles list                      # show shipped stack profiles
+# stack lifecycle
+dracor-snap profiles list                       # show shipped stack profiles
 dracor-snap up                                  # spin up the latest profile
+dracor-snap up --profile api-1.0                # spin up a specific profile
 dracor-snap status                              # what's running
 dracor-snap down                                # stop the stack
+
+# load a corpus — `load` is the default (DraCor-native: register + trigger)
+dracor-snap load ger                            # load GerDraCor the native way
+
+# load-from-* — separate commands, each a different mechanism, with
+# commit-pinning and play filtering the native loader can't do:
+dracor-snap load-from-repo gerdracor --commit a1b2c3   # client-side: pin a commit
+dracor-snap load-from-repo gerdracor --include faust --include emilia-galotti --as mine
+dracor-snap load-from-api tat --as tat-copy            # copy from a live DraCor API
+dracor-snap load-from-dir ./my-plays --as files        # load local TEI files
+
+# mix-and-match: assemble one corpus from several sources. `--as` creates,
+# `--into` appends — every source is tracked separately in the manifest.
+dracor-snap load-from-repo gerdracor --commit a1b2c3 --include faust --as mixed
+dracor-snap load-from-repo gershdracor --into mixed
+dracor-snap load-from-dir ./extra-plays --into mixed
+
+# manage corpora
+dracor-snap list-corpora                        # corpora in the running stack
+dracor-snap remove tat                          # drop a corpus
+
+# inspect a baked image (no running stack needed)
+dracor-snap inspect ingoboerner/szemes-dracor-api:v2
 ```
 
 ## Stack profiles
